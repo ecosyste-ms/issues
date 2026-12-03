@@ -2,7 +2,7 @@ class Export < ApplicationRecord
   validates_presence_of :date, :bucket_name, :issues_count
 
   def download_url
-    "https://#{bucket_name}.s3.amazonaws.com/issues-#{date}.tar.gz"
+    "https://data.ecosyste.ms/issues-#{date}.tar.gz"
   end
 
   def latest?
