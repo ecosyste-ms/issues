@@ -68,6 +68,48 @@ class Issue < ApplicationRecord
     deleted
   end
 
+  # Legacy GitLab merge request rows used the bare numeric id, which can collide with an issue id.
+  # Rows already present under the prefixed uuid carry fresher data, so their legacy duplicates are removed.
+  def self.backfill_gitlab_merge_request_uuids(host, from_id: 0, batch_size: 10_000)
+    max_id = where(host_id: host.id).maximum(:id).to_i
+    updated = 0
+    deleted = 0
+    from_id.step(max_id, batch_size) do |start|
+      legacy = where(host_id: host.id, pull_request: true, id: start...(start + batch_size))
+        .where.not(uuid: [nil, ''])
+        .where.not("uuid LIKE 'mr-%'")
+
+      deleted += legacy.where(<<~SQL.squish).delete_all
+        EXISTS (
+          SELECT 1 FROM issues existing
+          WHERE existing.host_id = issues.host_id
+            AND existing.uuid = ('mr-' || issues.uuid)
+            AND existing.id <> issues.id
+        )
+      SQL
+
+      begin
+        updated += legacy.update_all("uuid = 'mr-' || uuid")
+      rescue ActiveRecord::RecordNotUnique
+        legacy.pluck(:id, :uuid).each do |id, uuid|
+          target_uuid = "mr-#{uuid}"
+          if where(host_id: host.id, uuid: target_uuid).where.not(id: id).exists?
+            deleted += where(id: id, uuid: uuid).delete_all
+          else
+            begin
+              updated += where(id: id, uuid: uuid).update_all(uuid: target_uuid)
+            rescue ActiveRecord::RecordNotUnique
+              deleted += where(id: id, uuid: uuid).delete_all
+            end
+          end
+        end
+      end
+
+      yield start + batch_size, updated, deleted if block_given?
+    end
+    { updated: updated, deleted: deleted }
+  end
+
   # The GitHub repository id at least 80% of a repository's sampled rows decode to, or nil.
   def self.github_repository_id_for(repository_id)
     # Legacy ids (MD...) carry no repository id, and older repositories are mostly legacy.

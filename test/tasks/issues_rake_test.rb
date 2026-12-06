@@ -50,6 +50,19 @@ class IssuesRakeTest < ActiveSupport::TestCase
     refute Issue.exists?(misplaced.id)
   end
 
+  test 'backfill_gitlab_merge_request_uuids reports updated rows' do
+    task = Rake::Task['issues:backfill_gitlab_merge_request_uuids']
+    task.reenable
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    repository = create(:repository, host: host)
+    legacy = create(:issue, repository: repository, host: host, uuid: '123', pull_request: true)
+
+    output, = capture_io { task.invoke }
+
+    assert_includes output, 'Updated 1 GitLab merge request uuids, deleted 0 duplicate rows'
+    assert_equal 'mr-123', legacy.reload.uuid
+  end
+
   test 'reconcile aborts without repository arguments' do
     assert_raises(SystemExit) do
       capture_io { @task.invoke }

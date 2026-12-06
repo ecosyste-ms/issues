@@ -31,4 +31,19 @@ namespace :issues do
     end
     puts "Deleted #{deleted} misplaced rows"
   end
+
+  desc 'Prefix legacy GitLab merge request uuids; pass a start id to resume'
+  task :backfill_gitlab_merge_request_uuids, [:from_id] => :environment do |_task, args|
+    from_id = args[:from_id].to_i
+    totals = Hash.new(0)
+    Host.where('lower(kind) = ?', 'gitlab').find_each do |host|
+      result = Issue.backfill_gitlab_merge_request_uuids(host, from_id: from_id) do |next_id, updated, deleted|
+        puts "#{host.name}: next id #{next_id}: #{updated} updated, #{deleted} duplicates deleted" if (next_id - from_id) % 1_000_000 == 0
+      end
+      totals[:updated] += result[:updated]
+      totals[:deleted] += result[:deleted]
+      puts "#{host.name}: updated #{result[:updated]} merge request uuids, deleted #{result[:deleted]} duplicate rows"
+    end
+    puts "Updated #{totals[:updated]} GitLab merge request uuids, deleted #{totals[:deleted]} duplicate rows"
+  end
 end

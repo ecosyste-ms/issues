@@ -80,6 +80,10 @@ class Repository < ApplicationRecord
     host.kind.casecmp?('github')
   end
 
+  def gitlab?
+    host.kind.casecmp?('gitlab')
+  end
+
   def sync_details
     conn = EcosystemsApiClient.client(repos_api_url)
     response = conn.get
@@ -166,8 +170,9 @@ class Repository < ApplicationRecord
     full_reconciliation = full || (github? && last_synced_at.blank?)
     # Taken before fetching so issues updated mid-sync fall inside the next since window.
     started_at = Time.now
-    # GitLab issue and merge request ids come from separate sequences, so a uuid match there can be another project's row.
-    reassignable = github? ? [:repository_id] : []
+    # GitHub and type-prefixed GitLab uuids identify one item across the host,
+    # so a match can repair a row previously attached to the wrong repository.
+    reassignable = github? || gitlab? ? [:repository_id] : []
     process_page = proc do |data|
       next if data.empty?
       

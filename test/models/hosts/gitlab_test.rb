@@ -19,7 +19,21 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
     @repository.sync_issues
 
     assert_equal [[1, false], [2, true], [3, true]], @repository.issues.order(:number).pluck(:number, :pull_request)
+    assert_equal '101', @repository.issues.find_by(number: 1).uuid
+    assert_equal 'mr-202', @repository.issues.find_by(number: 2).uuid
+    assert_equal 'mr-303', @repository.issues.find_by(number: 3).uuid
     assert_equal 1.day.to_i, @repository.issues.find_by(number: 3).time_to_close.to_i
+  end
+
+  test 'sync gives an issue and merge request with the same id distinct uuids' do
+    api = 'https://gitlab.com/api/v4/projects/group%2Fproject'
+    stub_request(:get, %r{\A#{Regexp.escape(api)}/issues\?}).to_return(json([gitlab_item(1, 123)]))
+    stub_request(:get, %r{\A#{Regexp.escape(api)}/merge_requests\?}).to_return(json([gitlab_item(2, 123)]))
+
+    @repository.sync_issues
+
+    assert_equal '123', @repository.issues.find_by(number: 1).uuid
+    assert_equal 'mr-123', @repository.issues.find_by(number: 2).uuid
   end
 
   test 'a forbidden later page raises instead of ending the sync' do
