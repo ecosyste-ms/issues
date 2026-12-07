@@ -260,6 +260,31 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_equal 0, other.reload.pull_requests_count
   end
 
+  test "failed GitLab sync recounts repositories after a committed reassignment" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    other = create(:repository, host: host, full_name: 'group/other')
+    create(:issue, repository: other, host: host, uuid: 'mr-1234', number: 5, pull_request: true)
+    other.update_column(:pull_requests_count, 1)
+    repository = create(:repository, host: host, full_name: 'group/project', last_synced_at: 2.days.ago)
+    host_api = Class.new do
+      def load_issues(_repository)
+        yield [{
+          uuid: 'mr-1234', number: 9, title: 'Merge request', state: 'opened', locked: false, comments_count: 0,
+          created_at: 1.week.ago, updated_at: 1.day.ago, closed_at: nil, user: 'author', labels: [], assignees: [],
+          pull_request: true
+        }]
+        raise Faraday::TimeoutError
+      end
+    end.new
+    host.stubs(:host_instance).returns(host_api)
+
+    assert_raises(Faraday::TimeoutError) { repository.sync_issues }
+
+    assert_equal 0, other.reload.pull_requests_count
+    assert_equal 1, repository.reload.pull_requests_count
+    assert_equal 'error', repository.status
+  end
+
   test "sync_issues sets the cursor to when the sync started" do
     host = create(:host)
     repository = create(:repository, host: host, last_synced_at: 2.days.ago)

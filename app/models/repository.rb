@@ -236,6 +236,12 @@ class Repository < ApplicationRecord
     reconciliation.complete if full_reconciliation
   rescue => e
     reconciliation.clear if full_reconciliation
+    begin
+      Repository.where(id: reassigned_repository_ids).find_each(&:update_issue_counts)
+      update_issue_counts
+    rescue StandardError
+      # Preserve the original sync error when the database is unavailable.
+    end
     self.status = 'error'
     self.save
     raise e

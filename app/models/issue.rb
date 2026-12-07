@@ -74,42 +74,45 @@ class Issue < ApplicationRecord
     max_id = where(host_id: host.id).maximum(:id).to_i
     updated = 0
     deleted = 0
-    affected_repository_ids = []
     from_id.step(max_id, batch_size) do |start|
       legacy = where(host_id: host.id, pull_request: true, id: start...(start + batch_size))
         .where.not(uuid: [nil, ''])
         .where.not("uuid LIKE 'mr-%'")
-      affected_repository_ids |= legacy.distinct.pluck(:repository_id)
+      batch_repository_ids = legacy.distinct.pluck(:repository_id)
 
-      deleted += legacy.where(<<~SQL.squish).delete_all
-        EXISTS (
-          SELECT 1 FROM issues existing
-          WHERE existing.host_id = issues.host_id
-            AND existing.uuid = ('mr-' || issues.uuid)
-            AND existing.id <> issues.id
-        )
-      SQL
+      transaction do
+        deleted_before_batch = deleted
+        deleted += legacy.where(<<~SQL.squish).delete_all
+          EXISTS (
+            SELECT 1 FROM issues existing
+            WHERE existing.host_id = issues.host_id
+              AND existing.uuid = ('mr-' || issues.uuid)
+              AND existing.id <> issues.id
+          )
+        SQL
 
-      begin
-        updated += legacy.update_all("uuid = 'mr-' || uuid")
-      rescue ActiveRecord::RecordNotUnique
-        legacy.pluck(:id, :uuid).each do |id, uuid|
-          target_uuid = "mr-#{uuid}"
-          if where(host_id: host.id, uuid: target_uuid).where.not(id: id).exists?
-            deleted += where(id: id, uuid: uuid, pull_request: true).delete_all
-          else
-            begin
-              updated += where(id: id, uuid: uuid, pull_request: true).update_all(uuid: target_uuid)
-            rescue ActiveRecord::RecordNotUnique
+        begin
+          updated += legacy.update_all("uuid = 'mr-' || uuid")
+        rescue ActiveRecord::RecordNotUnique
+          legacy.pluck(:id, :uuid).each do |id, uuid|
+            target_uuid = "mr-#{uuid}"
+            if where(host_id: host.id, uuid: target_uuid).where.not(id: id).exists?
               deleted += where(id: id, uuid: uuid, pull_request: true).delete_all
+            else
+              begin
+                updated += where(id: id, uuid: uuid, pull_request: true).update_all(uuid: target_uuid)
+              rescue ActiveRecord::RecordNotUnique
+                deleted += where(id: id, uuid: uuid, pull_request: true).delete_all
+              end
             end
           end
         end
+
+        Repository.where(id: batch_repository_ids).find_each(&:update_issue_counts) if deleted != deleted_before_batch
       end
 
       yield start + batch_size, updated, deleted if block_given?
     end
-    Repository.where(id: affected_repository_ids).find_each(&:update_issue_counts)
     { updated: updated, deleted: deleted }
   end
 
