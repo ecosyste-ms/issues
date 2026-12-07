@@ -244,6 +244,7 @@ class RepositoryTest < ActiveSupport::TestCase
     host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
     other = create(:repository, host: host, full_name: 'group/other')
     create(:issue, repository: other, host: host, uuid: 'mr-1234', number: 5, pull_request: true)
+    other.update_column(:pull_requests_count, 1)
     repository = create(:repository, host: host, full_name: 'group/project', last_synced_at: 2.days.ago)
 
     Hosts::Gitlab.any_instance.stubs(:load_issues).yields([{
@@ -256,6 +257,7 @@ class RepositoryTest < ActiveSupport::TestCase
 
     assert_equal [['mr-1234', 9]], repository.issues.pluck(:uuid, :number)
     assert_empty other.issues
+    assert_equal 0, other.reload.pull_requests_count
   end
 
   test "sync_issues sets the cursor to when the sync started" do

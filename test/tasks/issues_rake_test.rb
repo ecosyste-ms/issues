@@ -63,6 +63,23 @@ class IssuesRakeTest < ActiveSupport::TestCase
     assert_equal 'mr-123', legacy.reload.uuid
   end
 
+  test 'backfill resume cursor applies only to the interrupted host' do
+    task = Rake::Task['issues:backfill_gitlab_merge_request_uuids']
+    task.reenable
+    first_host = create(:host, kind: 'gitlab', name: 'first.example', url: 'https://first.example')
+    interrupted_host = create(:host, kind: 'gitlab', name: 'interrupted.example', url: 'https://interrupted.example')
+    later_host = create(:host, kind: 'gitlab', name: 'later.example', url: 'https://later.example')
+    first_repository = create(:repository, host: first_host)
+    later_repository = create(:repository, host: later_host)
+    first_row = create(:issue, repository: first_repository, host: first_host, uuid: '123', pull_request: true)
+    later_row = create(:issue, repository: later_repository, host: later_host, uuid: '456', pull_request: true)
+
+    capture_io { task.invoke("#{interrupted_host.name}:999999999") }
+
+    assert_equal '123', first_row.reload.uuid
+    assert_equal 'mr-456', later_row.reload.uuid
+  end
+
   test 'reconcile aborts without repository arguments' do
     assert_raises(SystemExit) do
       capture_io { @task.invoke }

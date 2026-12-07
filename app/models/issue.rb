@@ -74,10 +74,12 @@ class Issue < ApplicationRecord
     max_id = where(host_id: host.id).maximum(:id).to_i
     updated = 0
     deleted = 0
+    affected_repository_ids = []
     from_id.step(max_id, batch_size) do |start|
       legacy = where(host_id: host.id, pull_request: true, id: start...(start + batch_size))
         .where.not(uuid: [nil, ''])
         .where.not("uuid LIKE 'mr-%'")
+      affected_repository_ids |= legacy.distinct.pluck(:repository_id)
 
       deleted += legacy.where(<<~SQL.squish).delete_all
         EXISTS (
@@ -94,12 +96,12 @@ class Issue < ApplicationRecord
         legacy.pluck(:id, :uuid).each do |id, uuid|
           target_uuid = "mr-#{uuid}"
           if where(host_id: host.id, uuid: target_uuid).where.not(id: id).exists?
-            deleted += where(id: id, uuid: uuid).delete_all
+            deleted += where(id: id, uuid: uuid, pull_request: true).delete_all
           else
             begin
-              updated += where(id: id, uuid: uuid).update_all(uuid: target_uuid)
+              updated += where(id: id, uuid: uuid, pull_request: true).update_all(uuid: target_uuid)
             rescue ActiveRecord::RecordNotUnique
-              deleted += where(id: id, uuid: uuid).delete_all
+              deleted += where(id: id, uuid: uuid, pull_request: true).delete_all
             end
           end
         end
@@ -107,6 +109,7 @@ class Issue < ApplicationRecord
 
       yield start + batch_size, updated, deleted if block_given?
     end
+    Repository.where(id: affected_repository_ids).find_each(&:update_issue_counts)
     { updated: updated, deleted: deleted }
   end
 

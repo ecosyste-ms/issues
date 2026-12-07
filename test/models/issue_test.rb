@@ -54,12 +54,14 @@ class IssueTest < ActiveSupport::TestCase
     repository = create(:repository, host: host)
     legacy = create(:issue, repository: repository, host: host, uuid: '123', pull_request: true)
     prefixed = create(:issue, repository: repository, host: host, uuid: 'mr-123', pull_request: true)
+    repository.update_column(:pull_requests_count, 2)
 
     result = Issue.backfill_gitlab_merge_request_uuids(host)
 
     assert_equal({ updated: 0, deleted: 1 }, result)
     refute Issue.exists?(legacy.id)
     assert Issue.exists?(prefixed.id)
+    assert_equal 1, repository.reload.pull_requests_count
   end
 
   test "backfill_gitlab_merge_request_uuids starts from the given id" do
