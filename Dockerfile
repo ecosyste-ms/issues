@@ -67,5 +67,10 @@ COPY . $APP_ROOT
 COPY --from=builder $APP_ROOT/public/assets $APP_ROOT/public/assets
 COPY --from=builder $APP_ROOT/tmp/cache $APP_ROOT/tmp/cache
 
+RUN adduser -D app \
+ && mkdir -p tmp/pids log \
+ && chown -R app tmp log db/schema.rb
+USER app
+
 # Startup
 CMD ["bin/docker-start"]
