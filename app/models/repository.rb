@@ -80,6 +80,10 @@ class Repository < ApplicationRecord
     host.kind.casecmp?('github')
   end
 
+  def gitlab?
+    host.kind.casecmp?('gitlab')
+  end
+
   def sync_details
     conn = EcosystemsApiClient.client(repos_api_url)
     response = conn.get
@@ -166,8 +170,10 @@ class Repository < ApplicationRecord
     full_reconciliation = full || (github? && last_synced_at.blank?)
     # Taken before fetching so issues updated mid-sync fall inside the next since window.
     started_at = Time.now
-    # GitLab issue and merge request ids come from separate sequences, so a uuid match there can be another project's row.
-    reassignable = github? ? [:repository_id] : []
+    # GitHub and type-prefixed GitLab uuids identify one item across the host,
+    # so a match can repair a row previously attached to the wrong repository.
+    reassignable = github? || gitlab? ? [:repository_id] : []
+    reassigned_repository_ids = []
     process_page = proc do |data|
       next if data.empty?
       
@@ -189,6 +195,13 @@ class Repository < ApplicationRecord
         issue_attrs
       end
       
+      if reassignable.any?
+        reassigned_repository_ids |= Issue.where(host_id: host.id, uuid: issues_data.map { |issue| issue[:uuid] })
+          .where.not(repository_id: id)
+          .distinct
+          .pluck(:repository_id)
+      end
+
       Issue.upsert_all(
         issues_data,
         unique_by: [:host_id, :uuid],
@@ -217,11 +230,18 @@ class Repository < ApplicationRecord
     end
 
     issues.reset
+    Repository.where(id: reassigned_repository_ids).find_each(&:update_issue_counts)
     update_issue_counts
     update(last_synced_at: started_at, status: nil)
     reconciliation.complete if full_reconciliation
   rescue => e
     reconciliation.clear if full_reconciliation
+    begin
+      Repository.where(id: reassigned_repository_ids).find_each(&:update_issue_counts)
+      update_issue_counts
+    rescue StandardError
+      # Preserve the original sync error when the database is unavailable.
+    end
     self.status = 'error'
     self.save
     raise e
