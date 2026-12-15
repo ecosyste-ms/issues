@@ -29,6 +29,54 @@ class IssueTest < ActiveSupport::TestCase
     assert_equal 1, progress.last.last
   end
 
+  test "backfill_gitlab_merge_request_uuids prefixes legacy merge request rows" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    repository = create(:repository, host: host)
+    legacy = create(:issue, repository: repository, host: host, uuid: '123', pull_request: true)
+    issue = create(:issue, repository: repository, host: host, uuid: '456', pull_request: false)
+    prefixed = create(:issue, repository: repository, host: host, uuid: 'mr-789', pull_request: true)
+
+    github_host = create_or_find_github_host
+    github_repository = create(:repository, host: github_host)
+    github_row = create(:issue, repository: github_repository, host: github_host, uuid: '123', pull_request: true)
+
+    result = Issue.backfill_gitlab_merge_request_uuids(host)
+
+    assert_equal({ updated: 1, deleted: 0 }, result)
+    assert_equal 'mr-123', legacy.reload.uuid
+    assert_equal '456', issue.reload.uuid
+    assert_equal 'mr-789', prefixed.reload.uuid
+    assert_equal '123', github_row.reload.uuid
+  end
+
+  test "backfill_gitlab_merge_request_uuids deletes a legacy duplicate of a prefixed row" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    repository = create(:repository, host: host)
+    legacy = create(:issue, repository: repository, host: host, uuid: '123', pull_request: true)
+    prefixed = create(:issue, repository: repository, host: host, uuid: 'mr-123', pull_request: true)
+    repository.update_column(:pull_requests_count, 2)
+
+    result = Issue.backfill_gitlab_merge_request_uuids(host)
+
+    assert_equal({ updated: 0, deleted: 1 }, result)
+    refute Issue.exists?(legacy.id)
+    assert Issue.exists?(prefixed.id)
+    assert_equal 1, repository.reload.pull_requests_count
+  end
+
+  test "backfill_gitlab_merge_request_uuids starts from the given id" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    repository = create(:repository, host: host)
+    before = create(:issue, repository: repository, host: host, uuid: '123', pull_request: true)
+    after = create(:issue, repository: repository, host: host, uuid: '456', pull_request: true)
+
+    result = Issue.backfill_gitlab_merge_request_uuids(host, from_id: after.id)
+
+    assert_equal({ updated: 1, deleted: 0 }, result)
+    assert_equal '123', before.reload.uuid
+    assert_equal 'mr-456', after.reload.uuid
+  end
+
   test "github_node_repository_id decodes the repository id from new-format node ids" do
     assert_equal 35861629, Issue.github_node_repository_id('PR_kwDOAiM0fc6p3Oet')
     assert_equal 76222279, Issue.github_node_repository_id('PR_kwDOBIsPR86mTjNS')

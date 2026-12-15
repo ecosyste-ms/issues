@@ -43,7 +43,7 @@ module Hosts
       each_page_if_enabled(-> { api_client.merge_requests(repository.full_name, options) }) do |merge_requests|
         mapped_merge_requests = merge_requests.map do |merge_request|
           {
-            uuid: merge_request.id,
+            uuid: "mr-#{merge_request.id}",
             number: merge_request.iid,
             title: merge_request.title,
             state: merge_request.state,
