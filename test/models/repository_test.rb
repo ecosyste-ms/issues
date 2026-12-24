@@ -222,22 +222,67 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_equal ['2849826999'], repository.issues.where(number: 12271).pluck(:uuid)
   end
 
-  test "GitLab sync leaves a row with a colliding uuid in its repository" do
+  test "GitLab sync stores an issue and merge request with the same id in different repositories" do
     host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
     other = create(:repository, host: host, full_name: 'group/other')
     create(:issue, repository: other, host: host, uuid: '1234', number: 5, pull_request: false)
     repository = create(:repository, host: host, full_name: 'group/project', last_synced_at: 2.days.ago)
 
     Hosts::Gitlab.any_instance.stubs(:load_issues).yields([{
-      uuid: 1234, number: 9, title: 'Merge request', state: 'opened', locked: false, comments_count: 0,
+      uuid: 'mr-1234', number: 9, title: 'Merge request', state: 'opened', locked: false, comments_count: 0,
       created_at: 1.week.ago, updated_at: 1.day.ago, closed_at: nil, user: 'author', labels: [], assignees: [],
       pull_request: true
     }])
 
     repository.sync_issues
 
-    assert_empty repository.issues
-    assert_equal 1, other.issues.count
+    assert_equal ['mr-1234'], repository.issues.pluck(:uuid)
+    assert_equal ['1234'], other.issues.pluck(:uuid)
+  end
+
+  test "GitLab sync reassigns a merge request row to its own repository" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    other = create(:repository, host: host, full_name: 'group/other')
+    create(:issue, repository: other, host: host, uuid: 'mr-1234', number: 5, pull_request: true)
+    other.update_column(:pull_requests_count, 1)
+    repository = create(:repository, host: host, full_name: 'group/project', last_synced_at: 2.days.ago)
+
+    Hosts::Gitlab.any_instance.stubs(:load_issues).yields([{
+      uuid: 'mr-1234', number: 9, title: 'Merge request', state: 'opened', locked: false, comments_count: 0,
+      created_at: 1.week.ago, updated_at: 1.day.ago, closed_at: nil, user: 'author', labels: [], assignees: [],
+      pull_request: true
+    }])
+
+    repository.sync_issues
+
+    assert_equal [['mr-1234', 9]], repository.issues.pluck(:uuid, :number)
+    assert_empty other.issues
+    assert_equal 0, other.reload.pull_requests_count
+  end
+
+  test "failed GitLab sync recounts repositories after a committed reassignment" do
+    host = create(:host, kind: 'gitlab', name: 'gitlab.com', url: 'https://gitlab.com')
+    other = create(:repository, host: host, full_name: 'group/other')
+    create(:issue, repository: other, host: host, uuid: 'mr-1234', number: 5, pull_request: true)
+    other.update_column(:pull_requests_count, 1)
+    repository = create(:repository, host: host, full_name: 'group/project', last_synced_at: 2.days.ago)
+    host_api = Class.new do
+      def load_issues(_repository)
+        yield [{
+          uuid: 'mr-1234', number: 9, title: 'Merge request', state: 'opened', locked: false, comments_count: 0,
+          created_at: 1.week.ago, updated_at: 1.day.ago, closed_at: nil, user: 'author', labels: [], assignees: [],
+          pull_request: true
+        }]
+        raise Faraday::TimeoutError
+      end
+    end.new
+    host.stubs(:host_instance).returns(host_api)
+
+    assert_raises(Faraday::TimeoutError) { repository.sync_issues }
+
+    assert_equal 0, other.reload.pull_requests_count
+    assert_equal 1, repository.reload.pull_requests_count
+    assert_equal 'error', repository.status
   end
 
   test "sync_issues sets the cursor to when the sync started" do
