@@ -349,7 +349,10 @@ class GharchiveImporter
     latest = {}
     issues_data.each do |row|
       previous = latest[row[:uuid]]
-      latest[row[:uuid]] = row if !previous || row[:updated_at] >= previous[:updated_at]
+      next if previous && row[:updated_at] <= previous[:updated_at]
+
+      row[:author_association] ||= previous&.dig(:author_association)
+      latest[row[:uuid]] = row
     end
 
     latest.values.each_slice(1_000) do |batch|
@@ -361,7 +364,8 @@ class GharchiveImporter
           repository_id = excluded.repository_id, number = excluded.number,
           state = excluded.state, title = excluded.title, locked = excluded.locked,
           comments_count = excluded.comments_count, "user" = excluded."user",
-          author_association = excluded.author_association, created_at = excluded.created_at,
+          author_association = COALESCE(excluded.author_association, issues.author_association),
+          created_at = excluded.created_at,
           updated_at = excluded.updated_at, closed_at = excluded.closed_at,
           merged_at = excluded.merged_at, labels = excluded.labels, assignees = excluded.assignees,
           time_to_close = excluded.time_to_close, pull_request = excluded.pull_request

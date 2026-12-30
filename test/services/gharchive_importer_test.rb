@@ -38,6 +38,38 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     assert_equal 0, @importer.import_stats[:updated_count]
   end
 
+  test "newer OpenDigger PR comments retain the stored author association when omitted" do
+    comment = sample_events.first
+    comment['type'] = 'IssueCommentEvent'
+    snapshot = comment['payload']['issue']
+    snapshot.merge!('pull_request' => { 'merged_at' => nil }, 'author_association' => 'MEMBER')
+    date = Date.new(2024, 1, 1)
+    stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-12.json.gz')
+      .to_return(body: create_gzip_data([comment]))
+    assert @importer.import_hour(date, 12, source: :opendigger)
+
+    snapshot.delete('author_association')
+    snapshot.merge!('updated_at' => '2024-01-01T13:00:00Z', 'comments' => 7)
+    stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-13.json.gz')
+      .to_return(body: create_gzip_data([comment]))
+    assert @importer.import_hour(date, 13, source: :opendigger)
+    pr = Issue.pull_request.sole
+    assert_equal 7, pr.comments_count
+    assert_equal 'MEMBER', pr.author_association
+  end
+
+  test "equal timestamps keep the first OpenDigger snapshot within and across batches" do
+    first = sample_events.first
+    second = first.deep_dup
+    second['payload']['issue']['title'] = 'Second title'
+    events = [first] + [second] * 1_000
+    stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-12.json.gz')
+      .to_return(body: create_gzip_data(events))
+    assert @importer.import_hour(Date.new(2024, 1, 1), 12, source: :opendigger)
+    assert_equal 'Test Issue', Issue.sole.title
+    assert_equal 0, @importer.import_stats[:updated_count]
+  end
+
   test "a truncated OpenDigger hour can be retried from the same source" do
     body = create_gzip_data(sample_events)
     stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-9.json.gz')
