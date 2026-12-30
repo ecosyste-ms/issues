@@ -74,6 +74,10 @@ class Job < ApplicationRecord
       end
     end
 
+    if !full && existing_repo && existing_repo.status.nil? && created_at && existing_repo.last_synced_at&.after?(created_at)
+      return existing_repo.as_json
+    end
+
     if full && existing_repo
       existing_repo.reconcile
       return existing_repo.as_json
