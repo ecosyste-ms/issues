@@ -72,6 +72,35 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
     assert_equal 'error', @repository.status
   end
 
+  test 'a rate limit on a later page respects the retry date and keeps the cursor' do
+    synced_at = @repository.last_synced_at
+    api = 'https://gitlab.com/api/v4/projects/group%2Fproject'
+    stub_request(:get, %r{\A#{Regexp.escape(api)}/issues\?(?!.*page=2)})
+      .to_return(json([gitlab_item(1, 101)], link: "<#{api}/issues?page=2>; rel=\"next\""))
+    stub_request(:get, "#{api}/issues?page=2")
+      .to_return(status: 429, headers: { 'Retry-After' => 5.minutes.from_now.httpdate })
+
+    error = assert_raises(Hosts::Gitlab::RateLimited) { @repository.sync_issues }
+    assert_in_delta 300, error.retry_after, 2
+    assert_equal synced_at, @repository.reload.last_synced_at
+    assert_nil @repository.status
+  ensure
+    REDIS.del('issues:gitlab:rate-limit:https://gitlab.com/api/v4')
+  end
+
+  test 'the project check bounds long dates and falls back for invalid retry headers' do
+    client = @host.host_instance
+    [[1.year.from_now.httpdate, 3600], ['invalid', 60], [1.hour.ago.httpdate, 60], [nil, 60]].each do |header, expected|
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/group%2Fproject')
+        .to_return(status: 429, headers: { 'Retry-After' => header }.compact)
+
+      error = assert_raises(Hosts::Gitlab::RateLimited) { client.repository_missing?('group/project') }
+      assert_equal expected, error.retry_after
+    ensure
+      REDIS.del('issues:gitlab:rate-limit:https://gitlab.com/api/v4')
+    end
+  end
+
   test 'sync stores merged merge requests as closed at their merge time' do
     api = 'https://gitlab.com/api/v4/projects/group%2Fproject'
     stub_request(:get, %r{\A#{Regexp.escape(api)}/issues\?}).to_return(json([]))
