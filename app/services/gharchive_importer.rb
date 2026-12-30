@@ -9,53 +9,28 @@ class GharchiveImporter
     @import_stats = { issues_count: 0, pull_requests_count: 0, created_count: 0, updated_count: 0 }
   end
 
-  def import_hour(date, hour, update_counts: true, test_mode: false, skip_if_imported: true)
+  def import_hour(date, hour, update_counts: true, test_mode: false, skip_if_imported: true, source: :gharchive)
     start_time = Time.current
-    Rails.logger.info "[GHArchive] Starting import for #{date} hour #{hour}"
+    Rails.logger.info "[#{source}] Starting import for #{date} hour #{hour}"
     
     # Check if already imported
-    if skip_if_imported && Import.already_imported?(date, hour)
-      Rails.logger.info "[GHArchive] Skipping #{date} hour #{hour} - already imported"
+    if skip_if_imported && Import.already_imported?(date, hour, source: source)
+      Rails.logger.info "[#{source}] Skipping #{date} hour #{hour} - already imported"
       return true
     end
     
     # Reset stats for this import
     @import_stats = { issues_count: 0, pull_requests_count: 0, created_count: 0, updated_count: 0 }
     
-    # Download phase
-    Rails.logger.info "[GHArchive] Phase 1/4: Downloading data for #{date} hour #{hour}"
-    url = build_url(date, hour)
-    compressed_data = download_file(url)
-    if compressed_data.nil?
-      Import.record_failure(date, hour, "Failed to download file from #{url}")
-      return false
-    end
-    Rails.logger.info "[GHArchive] Downloaded #{compressed_data.size} bytes from #{url}"
-    
-    # Parse phase
-    Rails.logger.info "[GHArchive] Phase 2/4: Parsing JSON events"
-    events = parse_jsonl(compressed_data, limit: test_mode ? 100 : nil)
-    
-    if test_mode && events.any? { |e| e['type'] == 'IssuesEvent' }
-      # Process just a few events to test
-      test_events = events.select { |e| e['type'] == 'IssuesEvent' }.first(5)
-      Rails.logger.info "[GHArchive] TEST MODE: Processing #{test_events.size} test events"
-      process_events(test_events)
-      
-      # Check if any issues were created
-      issue_count = Issue.count
-      if issue_count == 0
-        Rails.logger.error "[GHArchive] TEST MODE: No issues created after processing #{test_events.size} events. Bailing out."
-        Import.record_failure(date, hour, "Test mode: No issues created")
-        return false
-      else
-        Rails.logger.info "[GHArchive] TEST MODE: Successfully created #{issue_count} issues. Continuing with full import."
+    if source == :opendigger
+      filename = Import.filename_for(date, hour, source: source)
+      events = GithubEventArchive.download(URI(Import.new(filename: filename).url))
+      events.lazy.select { |event| issue_snapshot?(event) }.each_slice(1_000) do |batch|
+        process_events(batch)
       end
+    else
+      return false unless import_gharchive(date, hour, test_mode)
     end
-    
-    # Process phase
-    Rails.logger.info "[GHArchive] Phase 3/4: Processing events and upserting data"
-    process_events(events)
     
     # Update counts phase
     if update_counts && @affected_repository_ids.any?
@@ -66,14 +41,14 @@ class GharchiveImporter
     end
     
     # Record successful import
-    Import.create_from_import(date, hour, @import_stats)
+    Import.create_from_import(date, hour, @import_stats, source: source)
     elapsed_time = Time.current - start_time
-    Rails.logger.info "[GHArchive] Import completed for #{date} hour #{hour} in #{elapsed_time.round(2)}s: #{@import_stats}"
+    Rails.logger.info "[#{source}] Import completed for #{date} hour #{hour} in #{elapsed_time.round(2)}s: #{@import_stats}"
     
     true
   rescue => e
-    Rails.logger.error "[GHArchive] Import failed for #{date} hour #{hour}: #{e.message}"
-    Import.record_failure(date, hour, e.message)
+    Rails.logger.error "[#{source}] Import failed for #{date} hour #{hour}: #{e.message}"
+    Import.record_failure(date, hour, e.message, source: source)
     false
   end
 
@@ -120,6 +95,49 @@ class GharchiveImporter
   end
 
   private
+
+  def issue_snapshot?(event)
+    event['type'] == 'IssuesEvent' ||
+      (event['type'] == 'IssueCommentEvent' && event.dig('payload', 'issue', 'pull_request').present?)
+  end
+
+  def import_gharchive(date, hour, test_mode)
+    # Download phase
+    Rails.logger.info "[GHArchive] Phase 1/4: Downloading data for #{date} hour #{hour}"
+    url = build_url(date, hour)
+    compressed_data = download_file(url)
+    if compressed_data.nil?
+      Import.record_failure(date, hour, "Failed to download file from #{url}")
+      return false
+    end
+    Rails.logger.info "[GHArchive] Downloaded #{compressed_data.size} bytes from #{url}"
+
+    # Parse phase
+    Rails.logger.info "[GHArchive] Phase 2/4: Parsing JSON events"
+    events = parse_jsonl(compressed_data, limit: test_mode ? 100 : nil)
+
+    if test_mode && events.any? { |e| e['type'] == 'IssuesEvent' }
+      # Process just a few events to test
+      test_events = events.select { |e| e['type'] == 'IssuesEvent' }.first(5)
+      Rails.logger.info "[GHArchive] TEST MODE: Processing #{test_events.size} test events"
+      process_events(test_events)
+
+      # Check if any issues were created
+      issue_count = Issue.count
+      if issue_count == 0
+        Rails.logger.error "[GHArchive] TEST MODE: No issues created after processing #{test_events.size} events. Bailing out."
+        Import.record_failure(date, hour, "Test mode: No issues created")
+        return false
+      else
+        Rails.logger.info "[GHArchive] TEST MODE: Successfully created #{issue_count} issues. Continuing with full import."
+      end
+    end
+
+    # Process phase
+    Rails.logger.info "[GHArchive] Phase 3/4: Processing events and upserting data"
+    process_events(events)
+    true
+  end
 
   def build_url(date, hour)
     formatted_date = date.strftime('%Y-%m-%d')
@@ -191,7 +209,6 @@ class GharchiveImporter
     
     # Collect all issues data for bulk upsert
     all_issues_data = []
-    processed_repos = 0
     
     Rails.logger.info "[GHArchive] Processing events from each repository..."
     grouped_events.each do |repo_name, repo_events|
@@ -204,26 +221,14 @@ class GharchiveImporter
       # Track this repository as affected
       @affected_repository_ids << repository.id
       
-      repo_issues = 0
-
       repo_events.each do |event|
-        case event['type']
-        when 'IssuesEvent'
-          issue_data = map_issue_event(event, repository)
-          if issue_data
-            all_issues_data << issue_data
-            repo_issues += 1
-          end
-        end
-      end
-      
-      processed_repos += 1
-      if processed_repos % 100 == 0 || processed_repos == grouped_events.size
-        Rails.logger.info "[GHArchive] Processed #{processed_repos}/#{grouped_events.size} repositories (#{repo_name}: #{repo_issues} issues)"
+        next unless issue_snapshot?(event)
+
+        issue_data = map_issue_event(event, repository)
+        all_issues_data << issue_data if issue_data
       end
     end
-    
-    # Bulk upsert all issues at once
+
     if all_issues_data.any?
       Rails.logger.info "[GHArchive] Bulk upserting #{all_issues_data.size} issues across all repositories"
       bulk_upsert_issues(all_issues_data.compact)
@@ -241,7 +246,7 @@ class GharchiveImporter
     Rails.logger.info "[GHArchive] Batch upserting #{repository_names.size} repositories"
     
     # Build repository data for upsert
-    repositories_data = repository_names.map do |repo_name|
+    repositories_data = repository_names.uniq(&:downcase).map do |repo_name|
       owner, name = repo_name.split('/')
       next if owner.blank? || name.blank?
       
@@ -283,9 +288,6 @@ class GharchiveImporter
     Rails.logger.info "[GHArchive] Repository upsert completed in #{elapsed_time.round(2)}s: #{result.size} repositories ready"
     
     result
-  rescue => e
-    Rails.logger.error "[GHArchive] Failed to batch upsert repositories: #{e.message}"
-    {}
   end
 
   def find_or_create_repository(repo_name)
@@ -328,11 +330,11 @@ class GharchiveImporter
       comments_count: issue['comments'],
       user: issue['user'] ? issue['user']['login'] : nil,
       author_association: issue['author_association'],
-      pull_request: false,
+      pull_request: issue['pull_request'].present?,
       created_at: created_at,
       updated_at: issue['updated_at'],
       closed_at: closed_at,
-      merged_at: nil,
+      merged_at: issue.dig('pull_request', 'merged_at'),
       labels: issue['labels'] ? issue['labels'].map { |l| l['name'] } : [],
       assignees: issue['assignees'] ? issue['assignees'].map { |a| a['login'] } : [],
       time_to_close: closed_at.present? ? Time.parse(closed_at) - Time.parse(created_at) : nil
@@ -342,66 +344,41 @@ class GharchiveImporter
   def bulk_upsert_issues(issues_data)
     return if issues_data.empty?
     
-    upsert_start_time = Time.current
     Rails.logger.info "[GHArchive] Attempting to upsert #{issues_data.size} issues"
     
-    # Remove duplicate uuids to avoid constraint violations
-    dedup_start_time = Time.current
-    issues_data = issues_data.reverse.uniq { |d| d[:uuid] }.reverse
-    dedup_elapsed = Time.current - dedup_start_time
-    Rails.logger.info "[GHArchive] After deduplication: #{issues_data.size} issues (took #{dedup_elapsed.round(2)}s)"
-    
-    # Count issues vs PRs
-    issue_count = issues_data.count { |d| !d[:pull_request] }
-    pr_count = issues_data.count { |d| d[:pull_request] }
-    Rails.logger.info "[GHArchive] Content breakdown: #{issue_count} issues, #{pr_count} PRs"
-    
-    # Get existing issue UUIDs to track created vs updated (batch query)
-    lookup_start_time = Time.current
-    uuids = issues_data.map { |d| d[:uuid] }
-    existing_uuids = Set.new(Issue.where(host_id: @host.id, uuid: uuids).pluck(:uuid).map(&:to_s))
-    lookup_elapsed = Time.current - lookup_start_time
-    
-    created_count = issues_data.count { |d| !existing_uuids.include?(d[:uuid].to_s) }
-    updated_count = issues_data.count - created_count
-    Rails.logger.info "[GHArchive] Existing records lookup: #{created_count} new, #{updated_count} updates (took #{lookup_elapsed.round(2)}s)"
-    
-    # Process in batches to avoid memory issues with large datasets
-    batch_size = 1000
-    total_batches = (issues_data.size / batch_size.to_f).ceil
-    Rails.logger.info "[GHArchive] Processing #{total_batches} batches of #{batch_size} issues each"
-    
-    issues_data.each_slice(batch_size).with_index do |batch, index|
-      batch_start_time = Time.current
-      Rails.logger.info "[GHArchive] Processing batch #{index + 1}/#{total_batches} (#{batch.size} issues)"
-      
-      Issue.upsert_all(
+    latest = {}
+    issues_data.each do |row|
+      previous = latest[row[:uuid]]
+      latest[row[:uuid]] = row if !previous || row[:updated_at] >= previous[:updated_at]
+    end
+
+    latest.values.each_slice(1_000) do |batch|
+      existing = Issue.where(host_id: @host.id, uuid: batch.pluck(:uuid)).pluck(:uuid).to_set
+      result = Issue.upsert_all(
         batch,
         unique_by: [:host_id, :uuid],
-        update_only: [:repository_id, :number, :state, :title, :locked, :comments_count, 
-                      :user, :author_association, :created_at, :updated_at, :closed_at, :merged_at, 
-                      :labels, :assignees, :time_to_close],
+        on_duplicate: Arel.sql(<<~SQL),
+          repository_id = excluded.repository_id, number = excluded.number,
+          state = excluded.state, title = excluded.title, locked = excluded.locked,
+          comments_count = excluded.comments_count, "user" = excluded."user",
+          author_association = excluded.author_association, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, closed_at = excluded.closed_at,
+          merged_at = excluded.merged_at, labels = excluded.labels, assignees = excluded.assignees,
+          time_to_close = excluded.time_to_close, pull_request = excluded.pull_request
+          WHERE issues.updated_at < excluded.updated_at
+        SQL
+        returning: %w[uuid pull_request],
         record_timestamps: false
       )
-      
-      batch_elapsed = Time.current - batch_start_time
-      Rails.logger.info "[GHArchive] Batch #{index + 1} completed in #{batch_elapsed.round(2)}s"
+      result.each do |row|
+        @import_stats[row['pull_request'] ? :pull_requests_count : :issues_count] += 1
+        @import_stats[existing.include?(row['uuid']) ? :updated_count : :created_count] += 1
+      end
     end
-    
-    # Update stats
-    @import_stats[:issues_count] += issue_count
-    @import_stats[:pull_requests_count] += pr_count
-    @import_stats[:created_count] += created_count
-    @import_stats[:updated_count] += updated_count
-    
-    upsert_elapsed = Time.current - upsert_start_time
-    Rails.logger.info "[GHArchive] Upserted #{issues_data.size} issues successfully in #{upsert_elapsed.round(2)}s (#{created_count} created, #{updated_count} updated)"
-  rescue => e
-    Rails.logger.error "[GHArchive] Bulk upsert failed: #{e.message}"
-    Rails.logger.error "[GHArchive] Backtrace: #{e.backtrace.first(5).join("\n")}"
   end
 
   def update_repository_and_host_counts
+
     counts_start_time = Time.current
     Rails.logger.info "[GHArchive] Updating counts for #{@affected_repository_ids.size} repositories"
     

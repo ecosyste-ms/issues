@@ -6,6 +6,48 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     @importer = GharchiveImporter.new(@host)
   end
 
+  test "OpenDigger imports PR issue snapshots alongside GH Archive and ignores older updates" do
+    date = Date.new(2024, 1, 1)
+    Import.create!(filename: Import.filename_for(date, 12), success: true)
+    issue, pull = sample_events
+    comment = issue.deep_dup
+    comment['type'] = 'IssueCommentEvent'
+    comment['repo']['name'] = 'Test-Owner/Test-Repo'
+    merged = '2024-01-01T12:15:00Z'
+    comment['payload']['issue'].merge!(
+      'id' => 3, 'number' => 456, 'state' => 'closed', 'closed_at' => merged,
+      'updated_at' => merged, 'pull_request' => { 'merged_at' => merged }
+    )
+    url = 'https://gharchive.open-digger.net/2024-01-01-12.json.gz'
+    stub_request(:get, url).to_return(body: create_gzip_data([issue, pull, comment]))
+    assert @importer.import_hour(date, 12, source: :opendigger)
+    assert_equal 1, Repository.count
+    assert_equal 1, Issue.issue.count
+    pr = Issue.pull_request.sole
+    assert_equal '3', pr.uuid
+    assert_equal Time.iso8601(merged), pr.merged_at
+    assert_equal 1, pr.repository.pull_requests_count
+    assert_equal url, Import.find_by!(pull_requests_count: 1).url
+    assert @importer.import_hour(date, 12, source: :opendigger)
+    assert_requested :get, url, times: 1
+
+    comment['payload']['issue'].merge!('updated_at' => '2024-01-01T12:10:00Z', 'state' => 'open')
+    stub_request(:get, url.sub('-12.', '-13.')).to_return(body: create_gzip_data([comment]))
+    assert @importer.import_hour(date, 13, source: :opendigger)
+    assert_equal 'closed', pr.reload.state
+    assert_equal 0, @importer.import_stats[:updated_count]
+  end
+
+  test "a truncated OpenDigger hour can be retried from the same source" do
+    body = create_gzip_data(sample_events)
+    stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-9.json.gz')
+      .to_return({ body: body[0...-4] }, { body: body })
+    assert_not @importer.import_hour(Date.new(2024, 1, 1), 9, source: :opendigger)
+    assert Import.failed.sole.retry!
+    assert_equal 1, Import.successful.count
+    assert_equal 1, Issue.count
+  end
+
   test "import_hour imports issue events and ignores pull request events" do
     date = Date.parse('2024-01-01')
     hour = 12

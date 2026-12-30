@@ -150,6 +150,13 @@ namespace :gharchive do
     puts "  Skipped: #{skipped_hours}"
     puts "  Failed: #{failed_hours}"
     puts "="*50
+
+    if ENV['OPENDIGGER_ENABLED'] == 'true'
+      Import.failed.where(created_at: 24.hours.ago..).find_each do |import|
+        import.retry! if import.source == :opendigger
+      end
+      importer.import_hour(end_time.to_date, end_time.hour, source: :opendigger)
+    end
   end
 
   desc "Continuously import GHArchive data (run as a daemon)"
