@@ -48,9 +48,10 @@ class AuthorsController < ApplicationController
   end
 
   def index
-    @scope = @host.issues.group(:user).count.sort_by{|k,v| -v }
-    @pagy, @authors = pagy_array(@scope)
+    scope = @host.issues.where.not(user: nil).group(:user).order(Arel.sql('COUNT(*) DESC'), :user)
+    count = @host.authors_count || @host.issues.distinct.count(:user)
+    @pagy, page = pagy(scope, count: count)
+    @authors = page.pluck(:user, Arel.sql('COUNT(*)'))
     @hidden_users = Owner.where(host: @host, hidden: true).pluck(:login).to_set
-
   end
 end
