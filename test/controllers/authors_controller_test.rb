@@ -62,6 +62,45 @@ class AuthorsControllerTest < ActionDispatch::IntegrationTest
     assert pagy.pages >= 1
   end
 
+  test 'pages tied authors in login order without loading every group' do
+    @host.update!(authors_count: 3)
+    %w[zoe ann ann].each { |user| create(:issue, repository: @issue.repository, user: user) }
+
+    assert_queries_match(/GROUP BY .*"user".*LIMIT.*OFFSET/i, count: 1) do
+      get host_authors_path(@host, per_page: 1, page: 2)
+    end
+    assert_response :success
+    assert_equal [['octocat', 1]], assigns(:authors)
+    assert_equal 3, assigns(:pagy).pages
+  end
+
+  test 'new authors remain reachable before the host count refreshes' do
+    @host.update!(authors_count: 1)
+    create(:issue, repository: @issue.repository, user: 'zoe')
+    get host_authors_path(@host, per_page: 1)
+    assert_equal 2, assigns(:pagy).count
+    assert_equal 2, assigns(:pagy).next
+
+    get host_authors_path(@host, per_page: 1, page: 2)
+    assert_equal [['zoe', 1]], assigns(:authors)
+  end
+
+  test 'an empty page reports the current total even when the stored count is too high' do
+    @host.update!(authors_count: 10)
+    get host_authors_path(@host, per_page: 1, page: 2)
+    assert_response :success
+    assert_empty assigns(:authors)
+    assert_equal 1, assigns(:pagy).count
+  end
+
+  test 'counts distinct authors when the host count is missing' do
+    @host.update!(authors_count: nil)
+    create(:issue, repository: @issue.repository, user: @author)
+    get host_authors_path(@host)
+    assert_equal 1, assigns(:pagy).count
+    assert_equal [[@author, 2]], assigns(:authors)
+  end
+
   test 'should show author' do
     get host_author_path(@host, @author)
     assert_response :success

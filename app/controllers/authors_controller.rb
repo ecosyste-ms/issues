@@ -48,9 +48,16 @@ class AuthorsController < ApplicationController
   end
 
   def index
-    @scope = @host.issues.group(:user).count.sort_by{|k,v| -v }
-    @pagy, @authors = pagy_array(@scope)
-    @hidden_users = Owner.where(host: @host, hidden: true).pluck(:login).to_set
+    page = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+    scope = @host.issues.where.not(user: nil)
+    rows = scope.group(:user).order(Arel.sql('COUNT(*) DESC'), :user)
+                .limit(page.limit).offset(page.offset)
+                .pluck(:user, Arel.sql('COUNT(*)'), Arel.sql('COUNT(*) OVER ()'))
 
+    # An out-of-range page has no row to carry the window count.
+    count = rows.first&.last || (page.page == 1 ? 0 : scope.distinct.count(:user))
+    @pagy = Pagy.new(page: page.page, limit: page.limit, count: count)
+    @authors = rows.map { |user, total, _| [user, total] }
+    @hidden_users = Owner.where(host: @host, hidden: true).pluck(:login).to_set
   end
 end
