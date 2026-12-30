@@ -1,3 +1,5 @@
+require 'sidekiq/api'
+
 class Repository < ApplicationRecord
   def self.sortable_columns
     {
@@ -24,10 +26,13 @@ class Repository < ApplicationRecord
   scope :with_issues, -> { where('issues_count > 0 OR pull_requests_count > 0') }
 
   def self.sync_least_recently_synced
+    available = 3_000 - Sidekiq::Queue.new('default').size
+    return if available <= 0
+
     github_host = Host.find_by(name: 'GitHub')
     scope = Repository.active
     scope = scope.where.not(host_id: github_host.id) if github_host
-    scope.order(Arel.sql('last_synced_at ASC NULLS FIRST')).limit(3000).each(&:sync_async)
+    scope.order(Arel.sql('last_synced_at ASC NULLS FIRST')).limit(available).each(&:sync_async)
   end
 
   def to_s
