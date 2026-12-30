@@ -9,18 +9,37 @@ class SyncIssuesWorkerTest < ActiveSupport::TestCase
     stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: job.url })
       .to_return(body: { host: { name: host.name }, full_name: repo.full_name }.to_json, headers: { 'Content-Type' => 'application/json' })
     request = stub_request(:get, %r{gitlab\.example\.org/api/v4/projects/group%2Fproject/issues})
-      .to_return(status: 429, headers: { 'Retry-After' => '3600' })
+      .to_return(status: 429, headers: { 'Retry-After' => '99999999999999999999' })
     worker = SyncIssuesWorker.new
-    error = assert_raises(Hosts::Gitlab::RateLimited) { worker.perform(job.id) }
-    assert_equal 3600, worker.sidekiq_retry_in_block.call(0, error, {})
+    message = { 'class' => 'SyncIssuesWorker', 'jid' => job.sidekiq_id, 'args' => [job.id], 'retry_count' => 25 }
+    middleware = GitlabRateLimitMiddleware.new
+    2.times do
+      assert_difference 'SyncIssuesWorker.jobs.size', 1 do
+        middleware.call(worker, message, 'high_priority') { worker.perform(job.id) }
+      end
+      scheduled = SyncIssuesWorker.jobs.pop
+      assert_equal message['jid'], scheduled['jid']
+      assert_equal message['args'], scheduled['args']
+      assert_equal 'high_priority', scheduled['queue']
+      assert_equal 25, scheduled['retry_count']
+      assert_in_delta 1.hour.from_now.to_f, scheduled['at'], 10
+    end
     assert_nil repo.reload.status
     assert_equal synced_at, repo.last_synced_at
     assert_not job.reload.finished?
 
-    assert_raises(Hosts::Gitlab::RateLimited) { worker.perform(job.id) }
     assert_requested request, times: 1
   ensure
     REDIS.del('issues:gitlab:rate-limit:https://gitlab.example.org/api/v4')
+  end
+
+  test 'an unsuccessful enqueue propagates the rate limit for normal failure handling' do
+    Sidekiq::Client.expects(:push).returns(nil)
+    assert_raises(Hosts::Gitlab::RateLimited) do
+      GitlabRateLimitMiddleware.new.call(SyncIssuesWorker.new, {}, 'default') do
+        raise Hosts::Gitlab::RateLimited.new(60)
+      end
+    end
   end
 
   test 'perform passes full reconciliation to the job' do

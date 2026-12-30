@@ -93,6 +93,8 @@ module Hosts
     end
 
     class Client < ::Gitlab::Client
+      MAX_COOLDOWN = 1.hour.to_i
+
       def cooldown_key
         "issues:gitlab:rate-limit:#{endpoint}"
       end
@@ -115,8 +117,8 @@ module Hosts
 
       def retry_delay(header)
         seconds = header.match?(/\A\d+\z/) ? header.to_i : (Time.httpdate(header) - Time.now).ceil
-        seconds.positive? ? seconds : 60
-      rescue ArgumentError
+        seconds.positive? ? [seconds, MAX_COOLDOWN].min : 60
+      rescue ArgumentError, RangeError
         60
       end
     end

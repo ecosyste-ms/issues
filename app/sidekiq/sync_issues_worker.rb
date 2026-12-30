@@ -4,16 +4,6 @@ class SyncIssuesWorker
   
   sidekiq_options queue: :default, lock: :until_executed, lock_expiration: 1.day.to_i
 
-  sidekiq_retry_in do |_count, error|
-    error.retry_after if error.is_a?(Hosts::Gitlab::RateLimited)
-  end
-
-  sidekiq_retries_exhausted do |message, error|
-    if error.is_a?(Hosts::Gitlab::RateLimited)
-      Job.find_by(id: message['args'].first)&.update!(status: 'error', results: { error: error.message })
-    end
-  end
-
   def perform(job_id, full = false)
     Job.find_by_id!(job_id).perform_issue_syncing(full)
   end

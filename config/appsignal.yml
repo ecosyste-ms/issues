@@ -20,6 +20,7 @@ production:
     - Socket::ResolutionError
     - Errno::ENETUNREACH
     - Gitlab::Error::TooManyRequests
+    - Hosts::Gitlab::RateLimited
     - Gitlab::Error::ServiceUnavailable
     - Faraday::FollowRedirects::RedirectLimitReached
     - Octokit::Unauthorized
