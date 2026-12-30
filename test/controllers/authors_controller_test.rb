@@ -74,6 +74,25 @@ class AuthorsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 3, assigns(:pagy).pages
   end
 
+  test 'new authors remain reachable before the host count refreshes' do
+    @host.update!(authors_count: 1)
+    create(:issue, repository: @issue.repository, user: 'zoe')
+    get host_authors_path(@host, per_page: 1)
+    assert_equal 2, assigns(:pagy).count
+    assert_equal 2, assigns(:pagy).next
+
+    get host_authors_path(@host, per_page: 1, page: 2)
+    assert_equal [['zoe', 1]], assigns(:authors)
+  end
+
+  test 'an empty page reports the current total even when the stored count is too high' do
+    @host.update!(authors_count: 10)
+    get host_authors_path(@host, per_page: 1, page: 2)
+    assert_response :success
+    assert_empty assigns(:authors)
+    assert_equal 1, assigns(:pagy).count
+  end
+
   test 'counts distinct authors when the host count is missing' do
     @host.update!(authors_count: nil)
     create(:issue, repository: @issue.repository, user: @author)
