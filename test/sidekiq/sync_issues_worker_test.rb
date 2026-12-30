@@ -1,6 +1,28 @@
 require 'test_helper'
 
 class SyncIssuesWorkerTest < ActiveSupport::TestCase
+  test 'a later sync satisfies an older incremental job without any requests' do
+    repo = create(:repository, full_name: 'Org/Project')
+    job = create(:job, url: repo.html_url.downcase, created_at: 2.hours.ago)
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_equal 'complete', job.reload.status
+    assert_equal repo.id, job.results['id']
+    assert_equal repo.last_synced_at, repo.reload.last_synced_at
+    assert_not_requested :get, /.*/
+  end
+
+  test 'a newer sync does not replace a requested full reconciliation' do
+    repo = create(:repository)
+    job = create(:job, url: repo.html_url, created_at: 2.hours.ago)
+    Repository.any_instance.expects(:reconcile).once
+
+    SyncIssuesWorker.new.perform(job.id, true)
+
+    assert_equal 'complete', job.reload.status
+  end
+
   test 'a GitLab rate limit defers the job without advancing the sync cursor' do
     host = create(:host, kind: 'gitlab', url: 'https://gitlab.example.org')
     repo = create(:repository, :old_sync, host: host, full_name: 'group/project')
