@@ -13,6 +13,27 @@ class PendingIssueSyncTest < ActiveSupport::TestCase
     end
   end
 
+  test 'polling a retrying sync keeps its reservation' do
+    repo = create(:repository, :old_sync)
+    job = repo.sync_async
+    Sidekiq::Status.expects(:status).with(job.sidekiq_id).returns(:retrying)
+    job.check_status
+
+    assert_equal 'retrying', job.reload.status
+    assert_equal job, repo.sync_async
+  end
+
+  test 'a failed JID write keeps the queued job pending' do
+    repo = create(:repository, :old_sync)
+    Job.any_instance.expects(:update!).with(sidekiq_id: 'queued').raises(ActiveRecord::StatementInvalid)
+    SyncIssuesWorker.expects(:perform_async).once.returns('queued')
+    assert_raises(ActiveRecord::StatementInvalid) { repo.sync_async }
+
+    job = Job.find_by!(url: repo.html_url)
+    assert_equal 'pending', job.status
+    assert_equal job, repo.sync_async
+  end
+
   test 'failed pushes do not block later requests' do
     repo = create(:repository, :old_sync)
     SyncIssuesWorker.expects(:perform_async).twice.raises(Redis::CannotConnectError).then.returns('replacement')

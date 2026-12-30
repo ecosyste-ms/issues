@@ -22,13 +22,17 @@ class PendingIssueSync
           next
         end
 
-        job.sync_issues_async(priority)
-        raise 'Failed to enqueue issue sync' if job.sidekiq_id.blank?
+        jid = job.push_issue_sync(priority)
+        raise 'Failed to enqueue issue sync' if jid.blank?
       rescue StandardError
-        job.update!(status: 'error')
-        release(key, job.id)
+        begin
+          job.update!(status: 'error')
+        ensure
+          release(key, job.id)
+        end
         raise
       end
+      job.update!(sidekiq_id: jid)
       return job
     end
     raise 'Issue sync reservation changed repeatedly'
@@ -39,7 +43,7 @@ class PendingIssueSync
     return unless id
 
     job = Job.find_by(id: id)
-    return job if job&.in_progress?
+    return job if job && (job.in_progress? || job.status == 'retrying')
 
     release(key, id)
     nil
