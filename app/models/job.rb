@@ -31,18 +31,14 @@ class Job < ApplicationRecord
   end
 
   def sync_issues_async(priority = false, full: false)
-    if priority
-      sidekiq_id = if full
-        SyncIssuesWorker.perform_with_priority(id, priority, true)
-      else
-        SyncIssuesWorker.perform_with_priority(id, priority)
-      end
-    elsif full
-      sidekiq_id = SyncIssuesWorker.perform_async(id, true)
-    else
-      sidekiq_id = SyncIssuesWorker.perform_async(id)
-    end
-    update(sidekiq_id: sidekiq_id)
+    update(sidekiq_id: push_issue_sync(priority, full: full))
+  end
+
+  def push_issue_sync(priority, full: false)
+    options = full ? [true] : []
+    return SyncIssuesWorker.perform_with_priority(id, priority, *options) if priority
+
+    SyncIssuesWorker.perform_async(id, *options)
   end
 
   def perform_issue_syncing(full = false)

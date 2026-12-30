@@ -1,11 +1,28 @@
 require 'test_helper'
 
 class Api::V1::JobsControllerTest < ActionDispatch::IntegrationTest
+  test 'job posts reuse pending lookups until completion' do
+    repo = create(:repository, :old_sync)
+    SyncIssuesWorker.expects(:perform_async).twice.returns('first', 'second')
+    get api_v1_repositories_lookup_path, params: { url: repo.html_url }
+    job = Job.find_by!(url: repo.html_url)
+    assert_no_difference 'Job.count' do
+      post api_v1_jobs_path, params: { url: repo.html_url.upcase + '/' }, as: :json
+      assert_redirected_to api_v1_job_path(job)
+    end
+
+    job.update!(status: 'complete')
+    assert_difference 'Job.count', 1 do
+      post api_v1_jobs_path, params: { url: repo.html_url }, as: :json
+    end
+    assert_redirected_to api_v1_job_path(Job.find_by!(sidekiq_id: 'second'))
+  end
+
   test 'create job with valid url' do
     url = 'https://github.com/rails/rails'
     
     # Mock the async job
-    Job.any_instance.expects(:sync_issues_async).once
+    SyncIssuesWorker.expects(:perform_async).once.returns('test-jid')
     
     assert_difference 'Job.count', 1 do
       post api_v1_jobs_path, params: { url: url }, as: :json
@@ -36,7 +53,7 @@ class Api::V1::JobsControllerTest < ActionDispatch::IntegrationTest
 
   test 'create job records IP address' do
     url = 'https://github.com/rails/rails'
-    Job.any_instance.expects(:sync_issues_async).once
+    SyncIssuesWorker.expects(:perform_async).once.returns('test-jid')
     
     post api_v1_jobs_path, params: { url: url }, as: :json, headers: { 'REMOTE_ADDR' => '1.2.3.4' }
     

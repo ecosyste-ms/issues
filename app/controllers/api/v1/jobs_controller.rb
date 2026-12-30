@@ -3,9 +3,8 @@ class Api::V1::JobsController < Api::V1::ApplicationController
   skip_before_action :set_api_cache_headers, only: [:create, :show]
 
   def create
-    @job = Job.new(url: params[:url], status: 'pending', ip: request.remote_ip)
-    if @job.save
-      @job.sync_issues_async
+    @job = PendingIssueSync.new(params[:url]).enqueue(request.remote_ip)
+    if @job.persisted?
       redirect_to api_v1_job_path(@job)
     else
       error = {

@@ -452,7 +452,7 @@ paths:
                 - url
       responses:
         302:
-          description: Redirect to the created job
+          description: Redirect to the new or pending job for this repository
         400:
           description: Bad Request
           content:

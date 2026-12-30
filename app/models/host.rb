@@ -126,11 +126,7 @@ class Host < ApplicationRecord
     repo = self.repositories.find_by('lower(full_name) = ?', full_name.downcase)
     repo = self.repositories.create(full_name: full_name) if repo.nil?
     
-    job = Job.new(url: repo.html_url, status: 'pending', ip: remote_ip)
-    if job.save
-      job.sync_issues_async(priority)
-    end
-    job
+    PendingIssueSync.new(repo.html_url).enqueue(remote_ip, priority)
   end
 
   def sync_recently_updated_repositories_async

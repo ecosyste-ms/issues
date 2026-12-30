@@ -14,7 +14,6 @@ class SyncIssuesWorker
 
     args = [job_id]
     args << true if full
-    result = client_push('class' => self, 'args' => args, 'queue' => queue)
-    result['jid'] # Return the Sidekiq job ID
+    client_push('class' => self, 'args' => args, 'queue' => queue)
   end
 end
