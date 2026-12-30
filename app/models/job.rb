@@ -48,7 +48,9 @@ class Job < ApplicationRecord
   def perform_issue_syncing(full = false)
     begin
       results = full ? sync_issues(full: true) : sync_issues
-      update!(results: results, status: 'complete')      
+      update!(results: results, status: 'complete')
+    rescue Hosts::Gitlab::RateLimited
+      raise
     rescue => e
       update(results: {error: e.inspect}, status: 'error')
     end

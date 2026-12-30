@@ -83,8 +83,46 @@ module Hosts
       true
     end
 
+    class RateLimited < StandardError
+      attr_reader :retry_after
+
+      def initialize(retry_after)
+        @retry_after = retry_after
+        super("GitLab rate limited for #{retry_after} seconds")
+      end
+    end
+
+    class Client < ::Gitlab::Client
+      def cooldown_key
+        "issues:gitlab:rate-limit:#{endpoint}"
+      end
+
+      def get(...)
+        remaining = REDIS.ttl(cooldown_key)
+        raise RateLimited.new(remaining) if remaining.positive?
+
+        super
+      end
+
+      # Intercept 429 before the gem sleeps and retries on the worker thread.
+      def validate(response)
+        return super unless response.code == 429
+
+        delay = retry_delay(response.headers['Retry-After'].to_s)
+        REDIS.set(cooldown_key, '1', ex: delay)
+        raise RateLimited.new(delay)
+      end
+
+      def retry_delay(header)
+        seconds = header.match?(/\A\d+\z/) ? header.to_i : (Time.httpdate(header) - Time.now).ceil
+        seconds.positive? ? seconds : 60
+      rescue ArgumentError
+        60
+      end
+    end
+
     # The gem refuses to send requests without a token, but public projects don't need one.
-    class AnonymousClient < ::Gitlab::Client
+    class AnonymousClient < Client
       def authorization_header
         {}
       end
@@ -92,11 +130,8 @@ module Hosts
 
     def api_client
       token = REDIS.get("gitlab_token:#{@host.id}")
-      if token.present?
-        ::Gitlab.client(endpoint: "#{@host.url}/api/v4", private_token: token)
-      else
-        AnonymousClient.new(endpoint: "#{@host.url}/api/v4")
-      end
+      client = token.present? ? Client : AnonymousClient
+      client.new(endpoint: "#{@host.url}/api/v4", private_token: token)
     end
   end
 end

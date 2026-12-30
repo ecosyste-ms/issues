@@ -220,6 +220,8 @@ class Repository < ApplicationRecord
     update_issue_counts
     update(last_synced_at: started_at, status: nil)
     reconciliation.complete if full_reconciliation
+  rescue Hosts::Gitlab::RateLimited
+    raise
   rescue => e
     reconciliation.clear if full_reconciliation
     self.status = 'error'
