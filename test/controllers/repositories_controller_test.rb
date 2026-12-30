@@ -30,9 +30,7 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     full_name = 'new/repository'
     
     # Mock the sync process
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).returns('test-jid')
     
     # Create the repository that will be found after sync
     new_repo = create_repository(@host, full_name: full_name)
@@ -44,14 +42,9 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
   test 'should show error if repository sync fails' do
     full_name = 'nonexistent/repository'
     
-    # Mock the sync process to not create a repository
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).raises(Redis::CannotConnectError)
     
     get host_repository_path(@host, full_name)
-    # Currently returns 500 when repository is not found after sync
-    # This might be a bug that should be fixed to return 404
     assert_response :internal_server_error
   end
 
@@ -67,9 +60,7 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     @repository.update!(last_synced_at: 2.days.ago)
     
     # Mock the sync process
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).returns('test-jid')
     
     get lookup_repositories_path, params: { url: url }
     assert_redirected_to host_repository_path(@host, @repository)
@@ -91,9 +82,7 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     url = "https://github.com/#{full_name}"
     
     # Mock the sync process
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).returns('test-jid')
     
     # Create the repository that will be found after sync
     new_repo = create_repository(@host, full_name: full_name)

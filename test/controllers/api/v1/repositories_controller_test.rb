@@ -198,9 +198,7 @@ class Api::V1::RepositoriesControllerTest < ActionDispatch::IntegrationTest
     url = "https://github.com/#{full_name}"
     
     # Mock the sync process
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).returns('test-jid')
     
     assert_difference 'Repository.count', 1 do
       get api_v1_repositories_lookup_path, params: { url: url }
@@ -266,9 +264,7 @@ class Api::V1::RepositoriesControllerTest < ActionDispatch::IntegrationTest
     @repository.update!(last_synced_at: 2.days.ago)
     
     # Mock the sync
-    job = stub(sync_issues_async: true)
-    Job.stubs(:new).returns(job)
-    job.stubs(:save).returns(true)
+    SyncIssuesWorker.stubs(:perform_async).returns('test-jid')
     
     get ping_api_v1_host_repository_path(@host, @repository)
     assert_response :success
