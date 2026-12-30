@@ -232,37 +232,27 @@ class Repository < ApplicationRecord
   end
 
   def update_issue_counts
-    self.issues_count = issues.where(pull_request: false).count
-    self.pull_requests_count = issues.where(pull_request: true).count
+    assign_issue_counts(issues)
+    assign_issue_counts(issues.past_year, prefix: 'past_year_')
+    save
+  end
 
-    self.avg_time_to_close_issue = issues.where(pull_request: false).average(:time_to_close)
-    self.avg_time_to_close_pull_request = issues.where(pull_request: true).average(:time_to_close)
-    self.issues_closed_count = issues.where(pull_request: false, state: 'closed').count
-    self.pull_requests_closed_count = issues.where(pull_request: true, state: 'closed').count
-    self.pull_request_authors_count = issues.where(pull_request: true).distinct.count(:user)
-    self.issue_authors_count = issues.where(pull_request: false).distinct.count(:user)
-    self.avg_comments_per_issue = issues.where(pull_request: false).average(:comments_count)
-    self.avg_comments_per_pull_request = issues.where(pull_request: true).average(:comments_count)
-    self.bot_issues_count = issues.where(pull_request: false).bot.count
-    self.bot_pull_requests_count = issues.where(pull_request: true).bot.count
-    self.merged_pull_requests_count = issues.where(pull_request: true).merged.count
+  def assign_issue_counts(scope, prefix: '')
+    { issue: scope.issue, pull_request: scope.pull_request }.each do |kind, records|
+      aggregates = {
+        "#{prefix}#{kind}s_count" => Arel.sql('COUNT(*)'),
+        "#{prefix}avg_time_to_close_#{kind}" => Arel.sql('AVG(time_to_close)'),
+        "#{prefix}#{kind}s_closed_count" => Arel.sql("COUNT(*) FILTER (WHERE state = 'closed')"),
+        "#{prefix}#{kind}_authors_count" => Arel.sql('COUNT(DISTINCT issues."user")'),
+        "#{prefix}avg_comments_per_#{kind}" => Arel.sql('AVG(comments_count)'),
+        "#{prefix}bot_#{kind}s_count" => Arel.sql("COUNT(*) FILTER (WHERE issues.user ILIKE '%[bot]')")
+      }
+      if kind == :pull_request
+        aggregates["#{prefix}merged_pull_requests_count"] = Arel.sql('COUNT(merged_at)')
+      end
 
-    self.past_year_issues_count = issues.where(pull_request: false).past_year.count
-    self.past_year_pull_requests_count = issues.where(pull_request: true).past_year.count
-
-    self.past_year_avg_time_to_close_issue = issues.where(pull_request: false).past_year.average(:time_to_close)
-    self.past_year_avg_time_to_close_pull_request = issues.where(pull_request: true).past_year.average(:time_to_close)
-    self.past_year_issues_closed_count = issues.where(pull_request: false, state: 'closed').past_year.count
-    self.past_year_pull_requests_closed_count = issues.where(pull_request: true, state: 'closed').past_year.count
-    self.past_year_pull_request_authors_count = issues.where(pull_request: true).past_year.distinct.count(:user)
-    self.past_year_issue_authors_count = issues.where(pull_request: false).past_year.distinct.count(:user)
-    self.past_year_avg_comments_per_issue = issues.where(pull_request: false).past_year.average(:comments_count)
-    self.past_year_avg_comments_per_pull_request = issues.where(pull_request: true).past_year.average(:comments_count)
-    self.past_year_bot_issues_count = issues.where(pull_request: false).past_year.bot.count
-    self.past_year_bot_pull_requests_count = issues.where(pull_request: true).past_year.bot.count
-    self.past_year_merged_pull_requests_count = issues.where(pull_request: true).past_year.merged.count
-
-    self.save
+      assign_attributes(aggregates.keys.zip(records.pick(*aggregates.values)).to_h)
+    end
   end
 
   def latest_issue_number
