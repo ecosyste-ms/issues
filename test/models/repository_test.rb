@@ -240,6 +240,36 @@ class RepositoryTest < ActiveSupport::TestCase
     assert_equal 1, other.issues.count
   end
 
+  test "sync refreshes issue and pull request statistics in four aggregate queries" do
+    repository = create(:repository)
+    create(:issue, repository: repository, user: 'helper[BOT]', comments_count: 3)
+    create(:issue, :closed, repository: repository, user: 'helper[BOT]', comments_count: 4, created_at: 2.years.ago)
+    create(:issue, repository: repository, user: nil, comments_count: nil)
+    create(:issue, :merged, repository: repository, user: 'alice', created_at: 2.years.ago)
+    create(:issue, :pull_request, :bot, repository: repository, comments_count: 5)
+    host_api = mock
+    host_api.expects(:load_issues).with(repository).yields([])
+    repository.host.expects(:host_instance).returns(host_api)
+
+    assert_queries_match(/SELECT .*FROM "issues"/i, count: 4) { repository.sync_issues }
+
+    repository.reload
+    assert_equal 3, repository.issues_count
+    assert_equal 1, repository.issue_authors_count
+    assert_equal 2, repository.bot_issues_count
+    assert_equal 1, repository.issues_closed_count
+    assert_equal 3.5, repository.avg_comments_per_issue
+    assert_equal 2, repository.past_year_issues_count
+    assert_equal 1, repository.past_year_bot_issues_count
+    assert_equal 3, repository.past_year_avg_comments_per_issue
+    assert_nil repository.past_year_avg_time_to_close_issue
+    assert_equal 2, repository.pull_request_authors_count
+    assert_equal 1, repository.merged_pull_requests_count
+    assert_equal 1, repository.past_year_pull_requests_count
+    assert_equal 1, repository.past_year_bot_pull_requests_count
+    assert_equal 0, repository.past_year_merged_pull_requests_count
+  end
+
   test "sync_issues sets the cursor to when the sync started" do
     host = create(:host)
     repository = create(:repository, host: host, last_synced_at: 2.days.ago)
