@@ -95,14 +95,17 @@ module Hosts
     class Client < ::Gitlab::Client
       MAX_COOLDOWN = 1.hour.to_i
 
-      def cooldown_key
+      def self.cooldown_key(endpoint)
         "issues:gitlab:rate-limit:#{endpoint}"
       end
 
-      def get(...)
-        remaining = REDIS.ttl(cooldown_key)
+      def self.check_cooldown!(endpoint)
+        remaining = REDIS.ttl(cooldown_key(endpoint))
         raise RateLimited.new(remaining) if remaining.positive?
+      end
 
+      def get(...)
+        self.class.check_cooldown!(endpoint)
         super
       end
 
@@ -111,7 +114,7 @@ module Hosts
         return super unless response.code == 429
 
         delay = retry_delay(response.headers['Retry-After'].to_s)
-        REDIS.set(cooldown_key, '1', ex: delay)
+        REDIS.set(self.class.cooldown_key(endpoint), '1', ex: delay)
         raise RateLimited.new(delay)
       end
 
@@ -130,10 +133,18 @@ module Hosts
       end
     end
 
+    def api_endpoint
+      "#{@host.url}/api/v4"
+    end
+
+    def check_cooldown!
+      Client.check_cooldown!(api_endpoint)
+    end
+
     def api_client
       token = REDIS.get("gitlab_token:#{@host.id}")
       client = token.present? ? Client : AnonymousClient
-      client.new(endpoint: "#{@host.url}/api/v4", private_token: token)
+      client.new(endpoint: api_endpoint, private_token: token)
     end
   end
 end
