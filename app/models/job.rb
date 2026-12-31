@@ -79,6 +79,8 @@ class Job < ApplicationRecord
       return existing_repo.as_json
     end
 
+    host.host_instance.check_cooldown! if host&.kind&.casecmp?('gitlab')
+
     # TODO don't depend on the repos service being up
     conn = EcosystemsApiClient.client('https://repos.ecosyste.ms')
 
