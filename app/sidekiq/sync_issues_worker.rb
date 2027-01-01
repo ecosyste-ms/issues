@@ -5,7 +5,9 @@ class SyncIssuesWorker
   sidekiq_options queue: :default, lock: :until_executed, lock_expiration: 1.day.to_i
 
   def perform(job_id, full = false)
-    Job.find_by_id!(job_id).perform_issue_syncing(full)
+    SyncMemoryMonitor.track(job_id, full) do
+      Job.find_by_id!(job_id).perform_issue_syncing(full)
+    end
   end
   
   # Enqueue job to specific queue based on priority

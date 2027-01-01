@@ -171,6 +171,7 @@ class Repository < ApplicationRecord
     # GitLab issue and merge request ids come from separate sequences, so a uuid match there can be another project's row.
     reassignable = github? ? [:repository_id] : []
     process_page = proc do |data|
+      SyncMemoryMonitor.page(data.size)
       next if data.empty?
       
       issues_data = data.map do |issue|
