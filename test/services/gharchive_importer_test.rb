@@ -80,6 +80,63 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     assert_equal 1, Issue.count
   end
 
+  test "GH Archive retries and forced reruns retain earlier committed writes" do
+    date = Date.new(2024, 1, 1)
+    issue = sample_events.first
+    newer = issue.deep_dup
+    newer['payload']['issue']['updated_at'] = '2024-01-01T13:00:00Z'
+    first = create_gzip_data([issue])
+    full = create_gzip_data([issue, newer])
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz')
+      .to_return({ body: first + 'tail' }, { body: first }, { body: full + 'tail' }, { body: full })
+
+    stub_const(GharchiveImporter, :MAX_BATCH_BYTES, 1) do
+      refute @importer.import_hour(date, 12)
+      import = Import.failed.sole
+      assert import.retry!
+      assert_equal 1, import.reload.created_count
+
+      refute @importer.import_hour(date, 12, skip_if_imported: false)
+      assert import.reload.success?
+      assert_nil import.error_message
+      assert_equal 1, import.created_count
+      assert_equal 1, import.updated_count
+
+      assert @importer.import_hour(date, 12, skip_if_imported: false)
+      assert_equal 2, import.reload.issues_count
+      assert_equal 1, import.created_count
+      assert_equal 1, import.updated_count
+    end
+  end
+
+  test "failed batches count once across repeated OpenDigger retries" do
+    date = Date.new(2024, 1, 1)
+    issue = sample_events.first
+    pull = issue.deep_dup
+    pull['type'] = 'IssueCommentEvent'
+    pull['payload']['issue'].merge!('id' => 2, 'number' => 456, 'pull_request' => { 'merged_at' => nil })
+    newer = issue.deep_dup
+    newer['payload']['issue']['updated_at'] = '2024-01-01T13:00:00Z'
+    first = create_gzip_data([issue, pull])
+    full = create_gzip_data([issue, pull, newer])
+    stub_request(:get, 'https://gharchive.open-digger.net/2024-01-01-12.json.gz')
+      .to_return({ body: first + 'tail' }, { body: full + 'tail' }, { body: full })
+    other = Import.create!(filename: Import.filename_for(date, 12), success: false, created_count: 8)
+
+    stub_const(GharchiveImporter, :MAX_BATCH_BYTES, 1) do
+      refute @importer.import_hour(date, 12, source: :opendigger)
+      import = Import.find_by!(filename: Import.filename_for(date, 12, source: :opendigger))
+      assert_equal 2, import.created_count
+      refute import.retry!
+      assert_equal 1, import.reload.updated_count
+      assert import.retry!
+      assert import.reload.success?
+      assert_nil import.error_message
+      assert_equal [2, 1, 2, 1], [import.issues_count, import.pull_requests_count, import.created_count, import.updated_count]
+      assert_equal 8, other.reload.created_count
+    end
+  end
+
   test "import_hour imports issue events and ignores pull request events" do
     date = Date.parse('2024-01-01')
     hour = 12
