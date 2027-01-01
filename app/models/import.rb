@@ -23,14 +23,20 @@ class Import < ApplicationRecord
   end
 
   def self.record_result(date, hour, stats, source:, success:, error_message: nil)
-    import = find_or_initialize_by(filename: filename_for(date, hour, source: source))
-    # A retry skips snapshots already committed by earlier attempts.
-    counts = %i[issues_count pull_requests_count created_count updated_count].to_h do |key|
-      previous = import.success? ? 0 : import[key].to_i
-      [key, previous + stats[key].to_i]
+    filename = filename_for(date, hour, source: source)
+    transaction do
+      # Concurrent attempts can both commit batches before either records its result.
+      insert({ filename: filename }, unique_by: :filename)
+      import = lock.find_by!(filename: filename)
+      %i[issues_count pull_requests_count created_count updated_count].each do |key|
+        import[key] = import[key].to_i + stats[key].to_i
+      end
+      if success || !import.success?
+        import.assign_attributes(imported_at: Time.current, success: success, error_message: error_message)
+      end
+      import.save!
+      import
     end
-    import.update!(counts.merge(imported_at: Time.current, success: success, error_message: error_message))
-    import
   end
 
   def retry!
