@@ -144,7 +144,8 @@ module Hosts
     def api_client
       token = REDIS.get("gitlab_token:#{@host.id}")
       client = token.present? ? Client : AnonymousClient
-      client.new(endpoint: api_endpoint, private_token: token)
+      options = (::Gitlab.httparty || {}).merge(open_timeout: 3, read_timeout: 10, max_retries: 0)
+      client.new(endpoint: api_endpoint, private_token: token, httparty: options)
     end
   end
 end
