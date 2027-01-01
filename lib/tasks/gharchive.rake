@@ -104,6 +104,10 @@ namespace :gharchive do
 
   desc "Import recent GHArchive data (last 24 hours)"
   task import_recent: :environment do
+    GharchiveImportLock.new.synchronize { |lock| import_recent_archives(lock) }
+  end
+
+  def import_recent_archives(lock)
     configure_gharchive_logging(verbose: ENV['VERBOSE'] == 'true')
     
     # GHArchive data is typically available with a 1-2 hour delay
@@ -122,6 +126,7 @@ namespace :gharchive do
     
     current_time = start_time
     while current_time < end_time
+      lock.verify!
       total_hours += 1
       puts "\nImporting #{current_time.to_date} hour #{current_time.hour}..."
       
@@ -153,8 +158,12 @@ namespace :gharchive do
 
     if ENV['OPENDIGGER_ENABLED'] == 'true'
       Import.failed.where(created_at: 24.hours.ago..).find_each do |import|
-        import.retry! if import.source == :opendigger
+        next unless import.source == :opendigger
+
+        lock.verify!
+        import.retry!
       end
+      lock.verify!
       importer.import_hour(end_time.to_date, end_time.hour, source: :opendigger)
     end
   end
