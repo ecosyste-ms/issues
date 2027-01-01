@@ -85,7 +85,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     hour = 12
 
     compressed_data = create_gzip_data(sample_events)
-    @importer.stubs(:download_file).returns(compressed_data)
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: compressed_data)
 
     assert_difference 'Issue.count', 1 do
       assert_difference 'Repository.count', 1 do
@@ -103,10 +103,36 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     assert_equal 1, repo.issues_count
   end
 
+  test "test mode stops at 100 matching events across byte-limited batches" do
+    events = (1..101).map do |number|
+      event = sample_events.first
+      event['payload']['issue'].merge!('id' => number, 'number' => number)
+      event
+    end
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: create_gzip_data(events))
+    stub_const(GharchiveImporter, :MAX_BATCH_BYTES, 4096) do
+      assert @importer.import_hour(Date.new(2024, 1, 1), 12, test_mode: true)
+    end
+    assert_equal 100, Issue.count
+    refute Issue.exists?(number: 101)
+  end
+
+  test "a late archive failure refreshes counts for committed batches" do
+    body = create_gzip_data(sample_events) + 'trailing'
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: body)
+    stub_const(GharchiveImporter, :MAX_BATCH_BYTES, 1) do
+      refute @importer.import_hour(Date.new(2024, 1, 1), 12)
+    end
+    assert_equal 1, Issue.count
+    assert_equal 1, Repository.sole.issues_count
+    assert_equal 1, @host.reload.authors_count
+    assert_empty Import.successful
+  end
+
   test "import_hour leaves the repository sync cursor alone" do
     last_synced_at = 2.days.ago.change(usec: 0)
     repository = create(:repository, host: @host, full_name: 'test-owner/test-repo', last_synced_at: last_synced_at)
-    @importer.stubs(:download_file).returns(create_gzip_data(sample_events))
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: create_gzip_data(sample_events))
 
     @importer.import_hour(Date.parse('2024-01-01'), 12)
 
@@ -135,7 +161,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     date = Date.parse('2024-01-01')
     hour = 12
     
-    @importer.stubs(:download_file).returns(nil)
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(status: 503)
     
     assert_no_difference 'Issue.count' do
       result = @importer.import_hour(date, hour)

@@ -1,4 +1,5 @@
 class GharchiveImporter
+  MAX_BATCH_BYTES = 16.megabytes
   GHARCHIVE_BASE_URL = 'https://data.gharchive.org'
   
   attr_reader :affected_repository_ids, :import_stats
@@ -22,24 +23,14 @@ class GharchiveImporter
     # Reset stats for this import
     @import_stats = { issues_count: 0, pull_requests_count: 0, created_count: 0, updated_count: 0 }
     
-    if source == :opendigger
-      filename = Import.filename_for(date, hour, source: source)
-      events = GithubEventArchive.download(URI(Import.new(filename: filename).url))
-      events.lazy.select { |event| issue_snapshot?(event) }.each_slice(1_000) do |batch|
-        process_events(batch)
-      end
-    else
-      return false unless import_gharchive(date, hour, test_mode)
+    filename = Import.filename_for(date, hour, source: source)
+    url = source == :opendigger ? Import.new(filename: filename).url : build_url(date, hour)
+    begin
+      import_events(URI(url), source, test_mode)
+    ensure
+      update_repository_and_host_counts if update_counts && @affected_repository_ids.any?
     end
-    
-    # Update counts phase
-    if update_counts && @affected_repository_ids.any?
-      Rails.logger.info "[GHArchive] Phase 4/4: Updating repository and host counts for #{@affected_repository_ids.size} repositories"
-      update_repository_and_host_counts
-    else
-      Rails.logger.info "[GHArchive] Phase 4/4: Skipping count updates (#{@affected_repository_ids.size} repositories affected)"
-    end
-    
+
     # Record successful import
     Import.create_from_import(date, hour, @import_stats, source: source)
     elapsed_time = Time.current - start_time
@@ -101,100 +92,31 @@ class GharchiveImporter
       (event['type'] == 'IssueCommentEvent' && event.dig('payload', 'issue', 'pull_request').present?)
   end
 
-  def import_gharchive(date, hour, test_mode)
-    # Download phase
-    Rails.logger.info "[GHArchive] Phase 1/4: Downloading data for #{date} hour #{hour}"
-    url = build_url(date, hour)
-    compressed_data = download_file(url)
-    if compressed_data.nil?
-      Import.record_failure(date, hour, "Failed to download file from #{url}")
-      return false
+  def import_events(uri, source, test_mode)
+    batch = []
+    matched = 0
+    bytes = 0
+    GithubEventArchive.download(uri, skip_invalid: source == :gharchive) do |event, size|
+      include_event = source == :opendigger ? issue_snapshot?(event) : event['type'] == 'IssuesEvent'
+      next unless include_event
+
+      batch << event
+      bytes += size
+      matched += 1
+      break if test_mode && matched == 100
+      next unless batch.size >= 1_000 || bytes >= MAX_BATCH_BYTES
+
+      process_events(batch)
+      batch = []
+      bytes = 0
     end
-    Rails.logger.info "[GHArchive] Downloaded #{compressed_data.size} bytes from #{url}"
-
-    # Parse phase
-    Rails.logger.info "[GHArchive] Phase 2/4: Parsing JSON events"
-    events = parse_jsonl(compressed_data, limit: test_mode ? 100 : nil)
-
-    if test_mode && events.any? { |e| e['type'] == 'IssuesEvent' }
-      # Process just a few events to test
-      test_events = events.select { |e| e['type'] == 'IssuesEvent' }.first(5)
-      Rails.logger.info "[GHArchive] TEST MODE: Processing #{test_events.size} test events"
-      process_events(test_events)
-
-      # Check if any issues were created
-      issue_count = Issue.count
-      if issue_count == 0
-        Rails.logger.error "[GHArchive] TEST MODE: No issues created after processing #{test_events.size} events. Bailing out."
-        Import.record_failure(date, hour, "Test mode: No issues created")
-        return false
-      else
-        Rails.logger.info "[GHArchive] TEST MODE: Successfully created #{issue_count} issues. Continuing with full import."
-      end
-    end
-
-    # Process phase
-    Rails.logger.info "[GHArchive] Phase 3/4: Processing events and upserting data"
-    process_events(events)
-    true
+    process_events(batch) if batch.any?
+    raise 'Test mode: No issues created' if test_mode && matched.positive? && !Issue.exists?
   end
 
   def build_url(date, hour)
     formatted_date = date.strftime('%Y-%m-%d')
     "#{GHARCHIVE_BASE_URL}/#{formatted_date}-#{hour}.json.gz"
-  end
-
-  def download_file(url)
-    Rails.logger.info "[GHArchive] Downloading #{url}"
-
-    uri = URI(url)
-
-    http = Net::HTTP.new(uri.host, uri.port)
-    if uri.scheme == 'https'
-      http.use_ssl = true
-      http.verify_mode = OpenSSL::SSL::VERIFY_PEER
-
-      # Ruby 3.4+ has stricter SSL defaults that check CRLs
-      # Configure cert store without CRL checking to avoid issues
-      cert_store = OpenSSL::X509::Store.new
-      cert_store.set_default_paths
-      http.cert_store = cert_store
-    end
-
-    request = Net::HTTP::Get.new(uri)
-    response = http.request(request)
-
-    if response.code == '200'
-      response.body
-    else
-      Rails.logger.error "[GHArchive] Failed to download #{url}: #{response.code}"
-      nil
-    end
-  rescue => e
-    Rails.logger.error "[GHArchive] Download error for #{url}: #{e.message}"
-    nil
-  end
-
-  def parse_jsonl(compressed_data, limit: nil)
-    events = []
-    count = 0
-    
-    Zlib::GzipReader.new(StringIO.new(compressed_data)).each_line do |line|
-      event = JSON.parse(line)
-      
-      # PullRequestEvent payloads carry the pull id rather than the issue id and,
-      # since Oct 2025, no state or timestamps, so PRs come from the issues API.
-      if event['type'] == 'IssuesEvent'
-        events << event
-        count += 1
-        break if limit && count >= limit
-      end
-    rescue JSON::ParserError => e
-      Rails.logger.warn "[GHArchive] Skipping malformed JSON: #{e.message}"
-    end
-    
-    Rails.logger.info "[GHArchive] Parsed #{events.size} relevant events"
-    events
   end
 
   def process_events(events)
