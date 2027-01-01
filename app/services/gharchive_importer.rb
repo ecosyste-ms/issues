@@ -11,6 +11,7 @@ class GharchiveImporter
   end
 
   def import_hour(date, hour, update_counts: true, test_mode: false, skip_if_imported: true, source: :gharchive)
+    @import_stats = @import_stats.transform_values { 0 }
     start_time = Time.current
     Rails.logger.info "[#{source}] Starting import for #{date} hour #{hour}"
     
@@ -19,9 +20,6 @@ class GharchiveImporter
       Rails.logger.info "[#{source}] Skipping #{date} hour #{hour} - already imported"
       return true
     end
-    
-    # Reset stats for this import
-    @import_stats = { issues_count: 0, pull_requests_count: 0, created_count: 0, updated_count: 0 }
     
     filename = Import.filename_for(date, hour, source: source)
     url = source == :opendigger ? Import.new(filename: filename).url : build_url(date, hour)
@@ -39,7 +37,7 @@ class GharchiveImporter
     true
   rescue => e
     Rails.logger.error "[#{source}] Import failed for #{date} hour #{hour}: #{e.message}"
-    Import.record_failure(date, hour, e.message, source: source)
+    Import.record_failure(date, hour, e.message, source: source, stats: @import_stats)
     false
   end
 
