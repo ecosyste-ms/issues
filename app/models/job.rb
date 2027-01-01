@@ -65,6 +65,7 @@ class Job < ApplicationRecord
     host = Host.find_by_domain(domain)
     if host
       existing_repo = host.repositories.find_by('lower(full_name) = ?', full_name.downcase)
+      SyncMemoryMonitor.identify(host, existing_repo) if existing_repo
       if existing_repo&.status == 'not_found'
         raise "Repository #{full_name} is marked as not_found"
       end
@@ -110,6 +111,7 @@ class Job < ApplicationRecord
     host = Host.find_by(name: json['host']['name'])
     repo = host.repositories.find_by('lower(full_name) = ?', json['full_name'].downcase)
     repo = host.repositories.create(full_name: json['full_name']) if repo.nil?
+    SyncMemoryMonitor.identify(host, repo) unless existing_repo == repo
 
     if full
       repo.reconcile
