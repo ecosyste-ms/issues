@@ -59,6 +59,40 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
     assert_equal [[2, true]], @repository.issues.pluck(:number, :pull_request)
   end
 
+  test 'a stalled GitLab page times out without retrying or advancing the cursor' do
+    synced_at = @repository.last_synced_at
+    api = 'https://gitlab.com/api/v4/projects/group%2Fproject'
+    stub_request(:get, %r{\A#{Regexp.escape(api)}/issues\?(?!.*page=2)})
+      .to_return(json([gitlab_item(1, 101)], link: "<#{api}/issues?page=2>; rel=\"next\""))
+    stub_request(:get, "#{api}/issues?page=2").to_raise(Net::ReadTimeout)
+    first, second = Array.new(2) { Net::HTTP.new('gitlab.com', 443) }
+    Net::HTTP.stubs(:new).with('gitlab.com', 443).returns(first, second)
+
+    assert_raises(Net::ReadTimeout) { @repository.sync_issues }
+
+    [first, second].each do |connection|
+      assert_equal 3, connection.open_timeout
+      assert_equal 10, connection.read_timeout
+      assert_equal 0, connection.max_retries
+    end
+    assert_equal synced_at, @repository.reload.last_synced_at
+    assert_nil @repository.status
+  end
+
+  test 'a connection timeout fails the job but keeps the repository visible' do
+    @repository.update!(last_synced_at: 2.days.ago)
+    job = create(:job, url: 'https://gitlab.com/group/project')
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: job.url })
+      .to_return(json({ host: { name: @host.name }, full_name: @repository.full_name }))
+    stub_request(:get, %r{\Ahttps://gitlab\.com/api/v4/projects/group%2Fproject/issues\?}).to_raise(Net::OpenTimeout)
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_equal 'error', job.reload.status
+    assert_match /Net::OpenTimeout/, job.results['error']
+    assert Repository.visible.exists?(@repository.id)
+  end
+
   test 'a server error leaves the sync cursor unchanged' do
     synced_at = Time.zone.parse('2026-11-01 12:00:00 UTC')
     @repository.update!(last_synced_at: synced_at)

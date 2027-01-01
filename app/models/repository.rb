@@ -227,6 +227,8 @@ class Repository < ApplicationRecord
     raise
   rescue => e
     reconciliation.clear if full_reconciliation
+    raise if host_loader.is_a?(Hosts::Gitlab) && (e.is_a?(Net::OpenTimeout) || e.is_a?(Net::ReadTimeout))
+
     self.status = 'error'
     self.save
     raise e
