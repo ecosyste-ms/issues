@@ -5,7 +5,7 @@ module Hosts
     end
 
     def api_client
-      Faraday.new(@host.url, request: {timeout: 30}) do |conn|
+      Faraday.new(@host.url, request: REQUEST_TIMEOUTS) do |conn|
         conn.request :authorization, :bearer, REDIS.get("forgejo_token:#{@host.id}")
         conn.response :json        
       end

@@ -1,5 +1,7 @@
 module Hosts
   class Gitea < Base
+    REQUEST_TIMEOUTS = { open_timeout: 3, read_timeout: 10, write_timeout: 30 }.freeze
+
     IGNORABLE_EXCEPTIONS = [
       Faraday::ResourceNotFound
     ]
@@ -63,7 +65,7 @@ module Hosts
     end
 
     def api_client
-      Faraday.new(@host.url, request: {timeout: 30}) do |conn|
+      Faraday.new(@host.url, request: REQUEST_TIMEOUTS) do |conn|
         conn.request :authorization, :bearer, REDIS.get("gitea_token:#{@host.id}")
         conn.response :json        
       end

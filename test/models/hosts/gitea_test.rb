@@ -40,6 +40,38 @@ class Hosts::GiteaTest < ActiveSupport::TestCase
     assert_equal [1], @repository.issues.pluck(:number)
   end
 
+  test 'a Gitea connection timeout keeps the repository visible' do
+    @repository.update!(last_synced_at: 2.days.ago)
+    connection = Net::HTTP.new('codeberg.org', 443)
+    Net::HTTP.stubs(:new).with('codeberg.org', 443, any_parameters).returns(connection)
+    stub_request(:get, %r{\Ahttps://codeberg\.org/api/v1/repos/owner/project/issues\?}).to_raise(Net::OpenTimeout)
+
+    assert_raises(Faraday::TimeoutError) { @repository.sync_issues }
+
+    assert_equal 3, connection.open_timeout
+    assert Repository.visible.exists?(@repository.id)
+  end
+
+  test 'a stalled second Forgejo page keeps the repository visible and cursor unchanged' do
+    @host.update!(kind: 'forgejo')
+    synced_at = Time.zone.parse('2026-11-01 12:00:00 UTC')
+    @repository.update!(last_synced_at: synced_at)
+    next_url = 'https://codeberg.org/api/v1/repos/owner/project/issues?page=2'
+    stub_request(:get, %r{\Ahttps://codeberg\.org/api/v1/repos/owner/project/issues\?(?!.*page=2)})
+      .to_return(json([gitea_item(1, 101)], link: "<#{next_url}>; rel=\"next\""))
+    stub_request(:get, next_url).to_raise(Net::ReadTimeout)
+    first, second = Array.new(2) { Net::HTTP.new('codeberg.org', 443) }
+    Net::HTTP.stubs(:new).with('codeberg.org', 443, any_parameters).returns(first, second)
+
+    assert_raises(Faraday::TimeoutError) { @repository.sync_issues }
+
+    assert_equal 3, second.open_timeout
+    assert_equal 10, second.read_timeout
+    assert_equal 0, second.max_retries
+    assert_equal synced_at, @repository.reload.last_synced_at
+    assert_nil @repository.status
+  end
+
   test 'a failed page leaves the sync cursor unchanged' do
     synced_at = Time.zone.parse('2026-11-01 12:00:00 UTC')
     @repository.update!(last_synced_at: synced_at)
