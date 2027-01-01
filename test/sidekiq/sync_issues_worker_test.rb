@@ -1,6 +1,74 @@
 require 'test_helper'
 
 class SyncIssuesWorkerTest < ActiveSupport::TestCase
+  test 'overlapping incremental jobs share a successful forge sync' do
+    host = create(:host, kind: 'gitea')
+    repo = create(:repository, host: host, full_name: 'Org/Project')
+    first = create(:job, url: repo.html_url)
+    second = create(:job, url: repo.html_url.downcase)
+    stub_request(:get, %r{repos\.ecosyste\.ms/api/v1/repositories/lookup})
+      .to_return(body: { host: { name: host.name }, full_name: repo.full_name }.to_json, headers: { 'Content-Type' => 'application/json' })
+    message = { 'class' => 'SyncIssuesWorker', 'jid' => second.sidekiq_id, 'args' => [second.id] }
+    worker = SyncIssuesWorker.new
+    calls = 0
+    forge = stub_request(:get, %r{/api/v1/repos/Org/Project/issues}).to_return do
+      calls += 1
+      if calls == 1
+        IssueSyncDeferralMiddleware.new.call(worker, message, 'high_priority') { worker.perform(second.id) }
+      end
+      { body: '[]', headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    assert_difference 'SyncIssuesWorker.jobs.size', 1 do
+      worker.perform(first.id)
+    end
+    assert_equal 'complete', first.reload.status
+    assert_not second.reload.finished?
+    scheduled = SyncIssuesWorker.jobs.pop
+    assert_equal second.sidekiq_id, scheduled['jid']
+    assert_equal 'high_priority', scheduled['queue']
+    assert_operator scheduled['at'], :>, Time.now.to_f
+
+    worker.perform(*scheduled['args'])
+    assert_equal 'complete', second.reload.status
+    assert_equal repo.id, second.results['id']
+    assert_requested forge, times: 1
+  end
+
+  test 'a full sync keeps its reservation and runs after a failed incremental sync' do
+    repo = create(:repository, host: create_or_find_github_host)
+    first = create(:job, url: repo.html_url)
+    full = create(:job, url: repo.html_url)
+    reservation = repo.reconciliation
+    assert reservation.acquire_slot(full.id)
+    worker = SyncIssuesWorker.new
+    message = { 'class' => 'SyncIssuesWorker', 'jid' => full.sidekiq_id, 'args' => [full.id, true] }
+    stub_request(:get, %r{repos\.ecosyste\.ms/api/v1/repositories/lookup})
+      .to_return(body: { host: { name: repo.host.name }, full_name: repo.full_name }.to_json, headers: { 'Content-Type' => 'application/json' })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns('token')
+    stub_request(:get, %r{api\.github\.com/repos/.*/issues\?.*since=}).to_return do
+      IssueSyncDeferralMiddleware.new.call(worker, message, 'default') { worker.perform(full.id, true) }
+      { status: 500 }
+    end
+    refresh = stub_request(:get, %r{api\.github\.com/repos/.*/issues\?.*sort=created_at})
+      .to_return(body: '[]', headers: { 'Content-Type' => 'application/json' })
+
+    assert_difference 'SyncIssuesWorker.jobs.size', 1 do
+      worker.perform(first.id)
+    end
+    assert_equal 'error', first.reload.status
+    assert_equal 'pending', REDIS.get(reservation.key)
+    scheduled = SyncIssuesWorker.jobs.pop
+    assert_equal [full.id, true], scheduled['args']
+
+    worker.perform(*scheduled['args'])
+    assert_equal 'complete', full.reload.status
+    assert_requested refresh, times: 1
+  ensure
+    reservation&.clear
+    REDIS.del(reservation.source_key(full.id)) if reservation
+  end
+
   test 'a later sync satisfies an older incremental job without any requests' do
     repo = create(:repository, full_name: 'Org/Project')
     job = create(:job, url: repo.html_url.downcase, created_at: 2.hours.ago)
@@ -34,7 +102,7 @@ class SyncIssuesWorkerTest < ActiveSupport::TestCase
       .to_return(status: 429, headers: { 'Retry-After' => '99999999999999999999' })
     worker = SyncIssuesWorker.new
     message = { 'class' => 'SyncIssuesWorker', 'jid' => job.sidekiq_id, 'args' => [job.id], 'retry_count' => 25 }
-    middleware = GitlabRateLimitMiddleware.new
+    middleware = IssueSyncDeferralMiddleware.new
     2.times do
       assert_difference 'SyncIssuesWorker.jobs.size', 1 do
         middleware.call(worker, message, 'high_priority') { worker.perform(job.id) }
@@ -75,7 +143,7 @@ class SyncIssuesWorkerTest < ActiveSupport::TestCase
   test 'an unsuccessful enqueue propagates the rate limit for normal failure handling' do
     Sidekiq::Client.expects(:push).returns(nil)
     assert_raises(Hosts::Gitlab::RateLimited) do
-      GitlabRateLimitMiddleware.new.call(SyncIssuesWorker.new, {}, 'default') do
+      IssueSyncDeferralMiddleware.new.call(SyncIssuesWorker.new, {}, 'default') do
         raise Hosts::Gitlab::RateLimited.new(60)
       end
     end
