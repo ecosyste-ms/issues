@@ -81,7 +81,11 @@ class Job < ApplicationRecord
       return existing_repo.as_json
     end
 
-    return sync_repository(existing_repo, full: true) if full && existing_repo
+    # The worker's domain map can predate a change to the host's crawl policy.
+    host = Host.find_by(id: host.id) if host
+    raise "API crawling disabled for #{host.name}" if host&.can_crawl_api == false
+
+    return sync_repository(existing_repo, full: true) if full && existing_repo && host
 
     host.host_instance.check_cooldown! if host&.kind&.casecmp?('gitlab')
 
@@ -111,7 +115,10 @@ class Job < ApplicationRecord
     end
     json = response.body
 
-    host = Host.find_by(name: json['host']['name'])
+    host = Host.find_by!('lower(name) = ?', json['host']['name'].downcase)
+    if host.can_crawl_api == false || json['host']['can_crawl_api'] == false
+      raise "API crawling disabled for #{host.name}"
+    end
     repo = host.repositories.find_by('lower(full_name) = ?', json['full_name'].downcase)
     repo = host.repositories.create(full_name: json['full_name']) if repo.nil?
     SyncMemoryMonitor.identify(host, repo) unless existing_repo == repo
