@@ -1,4 +1,10 @@
 class Job < ApplicationRecord
+  class SyncInProgress < StandardError
+    def retry_after
+      60
+    end
+  end
+
   validates_presence_of :url
   validates_uniqueness_of :id
 
@@ -45,7 +51,7 @@ class Job < ApplicationRecord
     begin
       results = full ? sync_issues(full: true) : sync_issues
       update!(results: results, status: 'complete')
-    rescue Hosts::Gitlab::RateLimited
+    rescue Hosts::Gitlab::RateLimited, SyncInProgress
       raise
     rescue => e
       update(results: {error: e.inspect}, status: 'error')
@@ -71,14 +77,11 @@ class Job < ApplicationRecord
       end
     end
 
-    if !full && existing_repo && existing_repo.status.nil? && created_at && existing_repo.last_synced_at&.after?(created_at)
+    if !full && existing_repo && covered_by?(existing_repo)
       return existing_repo.as_json
     end
 
-    if full && existing_repo
-      existing_repo.reconcile
-      return existing_repo.as_json
-    end
+    return sync_repository(existing_repo, full: true) if full && existing_repo
 
     host.host_instance.check_cooldown! if host&.kind&.casecmp?('gitlab')
 
@@ -113,17 +116,36 @@ class Job < ApplicationRecord
     repo = host.repositories.create(full_name: json['full_name']) if repo.nil?
     SyncMemoryMonitor.identify(host, repo) unless existing_repo == repo
 
-    if full
-      repo.reconcile
-    else
-      repo.sync_issues
-    end
-
-    results = repo.as_json
-    return results
+    sync_repository(repo, full: full)
+  rescue SyncInProgress
+    raise
   rescue
     reconciled_repository = repo || existing_repo
     reconciled_repository&.reconciliation&.clear if full
     raise
+  end
+
+  def covered_by?(repo)
+    repo.status.nil? && created_at && repo.last_synced_at&.after?(created_at)
+  end
+
+  def sync_repository(repo, full:)
+    key = "issues:#{Rails.env}:sync:#{repo.id}"
+    token = SecureRandom.hex(16)
+    acquired = REDIS.set(key, token, nx: true, ex: 1.hour.to_i)
+    raise SyncInProgress unless acquired
+
+    # Another job may have finished during the Repos lookup.
+    repo.reload
+    if full
+      repo.reconcile
+    elsif !covered_by?(repo)
+      repo.sync_issues
+    end
+    repo.as_json
+  ensure
+    if acquired
+      REDIS.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end", keys: [key], argv: [token])
+    end
   end
 end
