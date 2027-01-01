@@ -85,7 +85,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     hour = 12
 
     compressed_data = create_gzip_data(sample_events)
-    @importer.stubs(:download_file).returns(compressed_data)
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: compressed_data)
 
     assert_difference 'Issue.count', 1 do
       assert_difference 'Repository.count', 1 do
@@ -106,7 +106,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
   test "import_hour leaves the repository sync cursor alone" do
     last_synced_at = 2.days.ago.change(usec: 0)
     repository = create(:repository, host: @host, full_name: 'test-owner/test-repo', last_synced_at: last_synced_at)
-    @importer.stubs(:download_file).returns(create_gzip_data(sample_events))
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(body: create_gzip_data(sample_events))
 
     @importer.import_hour(Date.parse('2024-01-01'), 12)
 
@@ -135,7 +135,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     date = Date.parse('2024-01-01')
     hour = 12
     
-    @importer.stubs(:download_file).returns(nil)
+    stub_request(:get, 'https://data.gharchive.org/2024-01-01-12.json.gz').to_return(status: 503)
     
     assert_no_difference 'Issue.count' do
       result = @importer.import_hour(date, hour)

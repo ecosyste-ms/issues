@@ -202,49 +202,37 @@ namespace :gharchive do
     
     begin
       uri = URI(url)
-      response = Net::HTTP.get_response(uri)
-      
-      if response.code == '200'
-        puts "✓ Successfully downloaded file (#{response.body.size} bytes)"
-        
-        # Test parsing
-        event_count = 0
-        issue_event_count = 0
-        pr_event_count = 0
-        
-        Zlib::GzipReader.new(StringIO.new(response.body)).each_line do |line|
-          event = JSON.parse(line)
-          event_count += 1
-          
-          case event['type']
-          when 'IssuesEvent'
-            issue_event_count += 1
-            if issue_event_count == 1
-              puts "\nFirst IssuesEvent:"
-              puts "  Repo: #{event['repo']['name']}"
-              puts "  Payload keys: #{event['payload'].keys.join(', ')}"
-              puts "  Action: #{event['payload']['action']}" if event['payload']['action']
-            end
-          when 'PullRequestEvent'
-            pr_event_count += 1
-            if pr_event_count == 1
-              puts "\nFirst PullRequestEvent:"
-              puts "  Repo: #{event['repo']['name']}"
-              puts "  Payload keys: #{event['payload'].keys.join(', ')}"
-              puts "  Action: #{event['payload']['action']}" if event['payload']['action']
-            end
+      event_count = 0
+      issue_event_count = 0
+      pr_event_count = 0
+      GithubEventArchive.download(uri) do |event|
+        event_count += 1
+
+        case event['type']
+        when 'IssuesEvent'
+          issue_event_count += 1
+          if issue_event_count == 1
+            puts "\nFirst IssuesEvent:"
+            puts "  Repo: #{event['repo']['name']}"
+            puts "  Payload keys: #{event['payload'].keys.join(', ')}"
+            puts "  Action: #{event['payload']['action']}" if event['payload']['action']
           end
-          
-          break if event_count >= 1000 # Test first 1000 events
+        when 'PullRequestEvent'
+          pr_event_count += 1
+          if pr_event_count == 1
+            puts "\nFirst PullRequestEvent:"
+            puts "  Repo: #{event['repo']['name']}"
+            puts "  Payload keys: #{event['payload'].keys.join(', ')}"
+            puts "  Action: #{event['payload']['action']}" if event['payload']['action']
+          end
         end
-        
-        puts "✓ Successfully parsed events"
-        puts "  Total events sampled: #{event_count}"
-        puts "  Issues events: #{issue_event_count}"
-        puts "  Pull request events: #{pr_event_count}"
-      else
-        puts "✗ Failed to download: HTTP #{response.code}"
+
+        break if event_count >= 1000 # Test first 1000 events
       end
+
+      puts "Total events sampled: #{event_count}"
+      puts "Issues events: #{issue_event_count}"
+      puts "Pull request events: #{pr_event_count}"
     rescue => e
       puts "✗ Error: #{e.message}"
       puts e.backtrace
