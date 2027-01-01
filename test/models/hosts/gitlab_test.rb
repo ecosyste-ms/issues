@@ -76,6 +76,21 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
       assert_equal 0, connection.max_retries
     end
     assert_equal synced_at, @repository.reload.last_synced_at
+    assert_nil @repository.status
+  end
+
+  test 'a connection timeout fails the job but keeps the repository visible' do
+    @repository.update!(last_synced_at: 2.days.ago)
+    job = create(:job, url: 'https://gitlab.com/group/project')
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: job.url })
+      .to_return(json({ host: { name: @host.name }, full_name: @repository.full_name }))
+    stub_request(:get, %r{\Ahttps://gitlab\.com/api/v4/projects/group%2Fproject/issues\?}).to_raise(Net::OpenTimeout)
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_equal 'error', job.reload.status
+    assert_match /Net::OpenTimeout/, job.results['error']
+    assert Repository.visible.exists?(@repository.id)
   end
 
   test 'a server error leaves the sync cursor unchanged' do
