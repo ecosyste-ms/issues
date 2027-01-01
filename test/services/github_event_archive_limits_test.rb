@@ -13,6 +13,13 @@ class GithubEventArchiveLimitsTest < ActiveSupport::TestCase
     end
   end
 
+  test 'rejects trailing bytes whether or not they share the final chunk' do
+    gzip = Zlib.gzip("{}\n")
+    [[gzip + 'extra'], [gzip, 'extra']].each do |chunks|
+      assert_raises(Zlib::DataError) { GithubEventArchive.inflate(chunks) { |_| } }
+    end
+  end
+
   def check_limit(body)
     uri = URI('https://data.gharchive.org/2024-01-01-12.json.gz')
     stub_request(:get, uri).to_return(body: Zlib.gzip(body))

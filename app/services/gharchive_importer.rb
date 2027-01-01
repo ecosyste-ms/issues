@@ -1,4 +1,5 @@
 class GharchiveImporter
+  MAX_BATCH_BYTES = 16.megabytes
   GHARCHIVE_BASE_URL = 'https://data.gharchive.org'
   
   attr_reader :affected_repository_ids, :import_stats
@@ -24,16 +25,12 @@ class GharchiveImporter
     
     filename = Import.filename_for(date, hour, source: source)
     url = source == :opendigger ? Import.new(filename: filename).url : build_url(date, hour)
-    import_events(URI(url), source, test_mode)
-
-    # Update counts phase
-    if update_counts && @affected_repository_ids.any?
-      Rails.logger.info "[GHArchive] Phase 4/4: Updating repository and host counts for #{@affected_repository_ids.size} repositories"
-      update_repository_and_host_counts
-    else
-      Rails.logger.info "[GHArchive] Phase 4/4: Skipping count updates (#{@affected_repository_ids.size} repositories affected)"
+    begin
+      import_events(URI(url), source, test_mode)
+    ensure
+      update_repository_and_host_counts if update_counts && @affected_repository_ids.any?
     end
-    
+
     # Record successful import
     Import.create_from_import(date, hour, @import_stats, source: source)
     elapsed_time = Time.current - start_time
@@ -97,6 +94,7 @@ class GharchiveImporter
 
   def import_events(uri, source, test_mode)
     batch = []
+    matched = 0
     bytes = 0
     GithubEventArchive.download(uri, skip_invalid: source == :gharchive) do |event, size|
       include_event = source == :opendigger ? issue_snapshot?(event) : event['type'] == 'IssuesEvent'
@@ -104,18 +102,16 @@ class GharchiveImporter
 
       batch << event
       bytes += size
-      break if test_mode && batch.size == 100
-      next unless batch.size >= 1_000 || bytes >= 16.megabytes
+      matched += 1
+      break if test_mode && matched == 100
+      next unless batch.size >= 1_000 || bytes >= MAX_BATCH_BYTES
 
       process_events(batch)
       batch = []
       bytes = 0
     end
-    if test_mode && batch.any?
-      process_events(batch.first(5))
-      raise 'Test mode: No issues created' unless Issue.exists?
-    end
     process_events(batch) if batch.any?
+    raise 'Test mode: No issues created' if test_mode && matched.positive? && !Issue.exists?
   end
 
   def build_url(date, hour)

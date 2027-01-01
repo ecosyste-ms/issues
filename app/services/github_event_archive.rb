@@ -52,7 +52,7 @@ class GithubEventArchive
         end
       end
     end
-    gzip.finish
+    raise Zlib::DataError, 'Trailing archive data' unless gzip.finish.empty?
     yield line unless line.empty?
   ensure
     gzip&.close
