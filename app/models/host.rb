@@ -29,7 +29,7 @@ class Host < ApplicationRecord
 
   def self.domain_map
     DOMAIN_MAP_MUTEX.synchronize do
-      @domain_map ||= Host.all.index_by(&:domain)
+      @domain_map ||= Host.all.index_by { |host| host.domain&.downcase }
     end
   end
 
@@ -42,7 +42,7 @@ class Host < ApplicationRecord
   after_commit :clear_domain_map
 
   def self.find_by_domain(domain)
-    domain_map[domain]
+    domain_map[domain&.downcase]
   end
 
   def clear_domain_map
@@ -87,8 +87,7 @@ class Host < ApplicationRecord
   end
 
   def can_be_indexed?
-    return true if status.blank? # Allow indexing for hosts without status info yet
-    online? && (can_crawl_api.nil? || can_crawl_api)
+    can_crawl_api != false && (status.blank? || online?)
   end
 
   def status_display

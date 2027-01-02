@@ -69,6 +69,65 @@ class SyncIssuesWorkerTest < ActiveSupport::TestCase
     REDIS.del(reservation.source_key(full.id)) if reservation
   end
 
+  test 'a queued sync checks for a disabled API even when the worker cached the host' do
+    host = create(:host, kind: 'gitea', status: nil, url: 'https://Forge.example.org')
+    repo = create(:repository, host: host)
+    job = create(:job, url: repo.html_url.downcase)
+    Host.find_by_domain(host.domain)
+    host.update_column(:can_crawl_api, false)
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_equal 'error', job.reload.status
+    assert_match /API crawling disabled/, job.results['error']
+    assert_nil host.sync_repository_async('another/project')
+    assert_not_requested :get, /.*/
+  end
+
+  test 'an explicit denial from Repos prevents a forge request when local policy is unknown' do
+    host = create(:host, kind: 'gitea', can_crawl_api: nil)
+    job = create(:job, url: "#{host.url}/org/project")
+    lookup = stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: job.url })
+      .to_return(body: { host: { name: host.name, can_crawl_api: false }, full_name: 'org/project' }.to_json,
+                 headers: { 'Content-Type' => 'application/json' })
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_requested lookup, times: 1
+    assert_equal 'error', job.reload.status
+    assert_match /API crawling disabled/, job.results['error']
+    assert_empty host.repositories
+  end
+
+  test 'a full sync blocked by host policy releases the reconciliation slot' do
+    host = create(:host, kind: 'github', can_crawl_api: false)
+    repo = create(:repository, host: host)
+    job = create(:job, url: repo.html_url)
+    reconciliation = mock
+    Repository.any_instance.expects(:reconciliation).returns(reconciliation)
+    reconciliation.expects(:clear).once
+
+    SyncIssuesWorker.new.perform(job.id, true)
+
+    assert_equal 'error', job.reload.status
+    assert_match /API crawling disabled/, job.results['error']
+    assert_not_requested :get, /.*/
+  end
+
+  test 'a cached host removed since enqueue cannot trigger a forge check on a Repos miss' do
+    host = create(:host, kind: 'gitea')
+    job = create(:job, url: "#{host.url}/org/project")
+    Host.find_by_domain(host.domain)
+    host.delete
+    stub_request(:get, 'https://repos.ecosyste.ms/api/v1/repositories/lookup').with(query: { url: job.url })
+      .to_return(status: 404)
+
+    SyncIssuesWorker.new.perform(job.id)
+
+    assert_equal 'error', job.reload.status
+    assert_not_requested :get, %r{^#{Regexp.escape(host.url)}/}
+  end
+
   test 'a later sync satisfies an older incremental job without any requests' do
     repo = create(:repository, full_name: 'Org/Project')
     job = create(:job, url: repo.html_url.downcase, created_at: 2.hours.ago)
